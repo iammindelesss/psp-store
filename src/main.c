@@ -32,7 +32,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 
 #define MAX_GAMES 600
 #define MAX_TSV (400 * 1024)
-#define NCATS 13
+#define NCATS 18
 #define VERSION "0.2 (repaired)"
 
 #define RGB(r, g, b) (0xFF000000u | ((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
@@ -54,6 +54,12 @@ typedef struct {
     char desc[200];
     unsigned cat_mask;
     int fav;
+    char developer[40];
+    char version[16];
+    char source[24];
+    char project_url[128];
+    char download_url[128];
+    char cover_path[128];
 } Game;
 
 static Game games[MAX_GAMES];
@@ -84,7 +90,8 @@ static int cat_count[NCATS];
 static int using_demo = 0;
 
 static const char *CATS[NCATS] = {"Action", "Adventure", "Racing", "Sports", "Simulation", "Strategy", "Fighting",
-                                  "Platformer", "RPG", "Horror", "Puzzle", "Shooter", "Other"};
+                                  "Platformer", "RPG", "Horror", "Puzzle", "Shooter", "Emulators", "Utilities",
+                                  "Development tools", "Music", "Video", "Other"};
 
 typedef struct {
     const char *name;
