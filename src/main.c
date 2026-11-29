@@ -862,10 +862,10 @@ static void update(void) {
             if (pressed & PSP_CTRL_DOWN && dl_sel < ndlq - 1) dl_sel++;
             if (pressed & PSP_CTRL_UP && dl_sel > 0) dl_sel--;
             if (pressed & CONFIRM) {
-                if (dlq[dl_sel].state == DL_QUEUED) { remove_download(dl_sel); set_status("Removed from queue"); save_queue(); }
-                else if (dlq[dl_sel].state == DL_FAILED || dlq[dl_sel].state == DL_CANCELLED) { retry_download(dl_sel); set_status("Queued for retry"); save_queue(); }
+                if (dlq[dl_sel].state == DL_QUEUED) { remove_download(dl_sel); if (save_queue()) set_status("Removed from queue"); else set_status("Removed, save failed"); }
+                else if (dlq[dl_sel].state == DL_FAILED || dlq[dl_sel].state == DL_CANCELLED) { retry_download(dl_sel); if (save_queue()) set_status("Queued for retry"); else set_status("Retry queued, save failed"); }
             }
-            if (pressed & PSP_CTRL_SQUARE) { clear_completed(); set_status("Completed cleared"); save_queue(); }
+            if (pressed & PSP_CTRL_SQUARE) { clear_completed(); if (save_queue()) set_status("Completed cleared"); else set_status("Cleared, save failed"); }
         }
         break;
     case T_SET:
