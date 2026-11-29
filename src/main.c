@@ -346,15 +346,25 @@ static void add_game(const char *id, const char *title, const char *cats, const 
 }
 
 /* Duplicate detection: returns 1 if a game with same normalised title exists */
+static void norm_title(const char *in, char *out, int outsz) {
+    int i = 0, o = 0, space = 1;
+    while (in[i] && o < outsz - 1) {
+        char c = in[i++];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        if (c == ' ' || c == '\t') {
+            if (!space && o > 0) { out[o++] = ' '; space = 1; }
+        } else { out[o++] = c; space = 0; }
+    }
+    if (o > 0 && out[o-1] == ' ') o--;
+    out[o] = 0;
+}
+
 static int is_duplicate_title(const char *title) {
     int i;
     char a[48], b[48];
-    int j;
-    for (j = 0; title[j] && j < 47; j++) a[j] = (char)(title[j] >= 'A' && title[j] <= 'Z' ? title[j] + 32 : title[j]);
-    a[j] = 0;
+    norm_title(title, a, sizeof a);
     for (i = 0; i < ngames; i++) {
-        for (j = 0; games[i].title[j] && j < 47; j++) b[j] = (char)(games[i].title[j] >= 'A' && games[i].title[j] <= 'Z' ? games[i].title[j] + 32 : games[i].title[j]);
-        b[j] = 0;
+        norm_title(games[i].title, b, sizeof b);
         if (strcmp(a, b) == 0) return 1;
     }
     return 0;
@@ -823,8 +833,15 @@ static void draw_settings(void) {
     sprintf(buf, "Games loaded: %d", ngames);
     text(36, 11, TH.text, buf);
     text(36, 13, TH.dim, using_demo ? "Source: demo data" : "Source: catalogue.tsv");
-    text(36, 15, TH.dim, "Wi-Fi, cache, sources:");
-    text(36, 16, TH.dim, "coming in later stages");
+    text(36, 15, TH.dim, "Sources (untested):");
+    {
+        int si;
+        for (si = 0; si < (int)NSOURCES && si < 6; si++) {
+            const char *st = sources[si].status == SRC_OK ? "OK" : sources[si].status == SRC_FAIL ? "FAIL" : sources[si].status == SRC_BLOCKED ? "BLOCKED" : "UNTESTED";
+            text(36, 16 + si, TH.dim, sources[si].name);
+            text(52, 16 + si, TH.accent, st);
+        }
+    }
 }
 
 static void draw_hints(void) {
