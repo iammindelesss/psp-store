@@ -835,8 +835,13 @@ static void draw_detail(void) {
     format_size(g->size, sz);
     sprintf(buf, "Type: %s    Size: %s", g->ftype, sz);
     text_trunc(22, 10, TH.text, buf, 45);
-    text(22, 11, TH.dim, "Status:   Not downloaded");
-    wrap_text(22, 13, 45, 6, mix(TH.text, TH.dim, 90), g->desc);
+    sprintf(buf, "Developer: %s", g->developer[0] ? g->developer : "unknown");
+    text_trunc(22, 11, TH.text, buf, 45);
+    sprintf(buf, "Version:  %s", g->version[0] ? g->version : "unknown");
+    text_trunc(22, 12, TH.text, buf, 45);
+    sprintf(buf, "Source:   %s", g->source[0] ? g->source : "local");
+    text_trunc(22, 13, TH.text, buf, 45);
+    wrap_text(22, 15, 45, 4, mix(TH.text, TH.dim, 90), g->desc);
     /* buttons */
     rrect(154, 204, 147, 24, mix(TH.panel, TH.accent, 120));
     text(24, 26, TH.text, "X  Download");
