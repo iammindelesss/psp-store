@@ -31,6 +31,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define FRAME_SIZE (BUF_W * SCR_H * 4)
 
 #define MAX_GAMES 600
+#define MAX_DOWNLOADS 64
 #define MAX_TSV (400 * 1024)
 #define NCATS 18
 #define VERSION "0.2 (repaired)"
@@ -64,6 +65,35 @@ typedef struct {
 
 static Game games[MAX_GAMES];
 static int ngames = 0;
+
+/* ---- download manager (offline queue only) ---- */
+typedef enum { DL_QUEUED, DL_CONNECTING, DL_DOWNLOADING, DL_VERIFYING, DL_COMPLETED, DL_FAILED, DL_CANCELLED } DownloadState;
+typedef struct {
+    char id[40];
+    char title[48];
+    char url[128];
+    char dest[128];
+    DownloadState state;
+    unsigned downloaded;
+    unsigned total;
+    char error[64];
+    int used;
+} DownloadJob;
+static DownloadJob dlq[MAX_DOWNLOADS];
+static int ndlq = 0;
+
+static const char *dl_state_name(DownloadState s) {
+    switch (s) {
+    case DL_QUEUED: return "Queued";
+    case DL_CONNECTING: return "Connecting";
+    case DL_DOWNLOADING: return "Downloading";
+    case DL_VERIFYING: return "Verifying";
+    case DL_COMPLETED: return "Completed";
+    case DL_FAILED: return "Failed";
+    case DL_CANCELLED: return "Cancelled";
+    }
+    return "Unknown";
+}
 
 /* ---- modular source registry (metadata only, no fake entries) ---- */
 typedef enum { SRC_UNKNOWN, SRC_OK, SRC_FAIL, SRC_BLOCKED } SrcStatus;
@@ -576,6 +606,21 @@ static void load_settings(void) {
     fclose(f);
 }
 
+static int enqueue_download(const char *id, const char *title, const char *url) {
+    int i;
+    for (i = 0; i < ndlq; i++)
+        if (dlq[i].used && strcmp(dlq[i].id, id) == 0) return 0; /* duplicate */
+    if (ndlq >= MAX_DOWNLOADS) return 0;
+    memset(&dlq[ndlq], 0, sizeof(dlq[ndlq]));
+    dlq[ndlq].used = 1;
+    copy(dlq[ndlq].id, sizeof dlq[ndlq].id, id);
+    copy(dlq[ndlq].title, sizeof dlq[ndlq].title, title);
+    copy(dlq[ndlq].url, sizeof dlq[ndlq].url, url);
+    dlq[ndlq].state = DL_QUEUED;
+    ndlq++;
+    return 1;
+}
+
 static void set_status(const char *s) {
     copy(status, sizeof status, s);
     status_timer = 100;
@@ -655,7 +700,15 @@ static void update(void) {
     if (view == 1) { /* detail page */
         if (pressed & BACK) view = 0;
         if (pressed & PSP_CTRL_SQUARE) toggle_fav(detail_game);
-        if (pressed & CONFIRM) set_status("Downloads arrive in Stage 6");
+        if (pressed & CONFIRM) {
+            Game *g = &games[detail_game];
+            if (g->download_url[0]) {
+                if (enqueue_download(g->id, g->title, g->download_url)) set_status("Added to download queue");
+                else set_status("Already queued or queue full");
+            } else {
+                set_status("No download URL available");
+            }
+        }
         return;
     }
 
@@ -957,7 +1010,23 @@ static void draw(void) {
         if (kb_mode == 0) draw_keyboard();
         else if (view) draw_detail(); else draw_grid();
         break;
-    case T_DOWN: draw_stub(T_DOWN, "Downloads", "Queue, progress and resume", "arrive in Stage 6"); break;
+    case T_DOWN: {
+        int i, y = 40;
+        text(2, 4, TH.dim, "Downloads");
+        if (ndlq == 0) {
+            text_center(13, TH.text, "Download queue is empty");
+            text_center(15, TH.dim, "Press X on a game to queue");
+        } else {
+            for (i = 0; i < ndlq && i < 8; i++) {
+                char buf[64];
+                if (!dlq[i].used) continue;
+                sprintf(buf, "%s - %s", dlq[i].title, dl_state_name(dlq[i].state));
+                text_trunc(2, y / 8, TH.text, buf, 60);
+                y += 16;
+            }
+        }
+        break;
+    }
     case T_APPS:
     case T_MEDIA:
         if (view) draw_detail(); else draw_grid();
