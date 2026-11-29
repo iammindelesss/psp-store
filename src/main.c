@@ -409,16 +409,29 @@ static int load_catalogue(void) {
         if (first) {
             first = 0; /* header row */
         } else if (ln[0]) {
-            char *fld[10];
+            char *fld[16];
             int nf = 0;
             char *p = ln;
             fld[nf++] = p;
-            while (*p && nf < 10) {
+            while (*p && nf < 16) {
                 if (*p == '\t') { *p = 0; fld[nf++] = p + 1; }
                 p++;
             }
-            while (nf < 10) fld[nf++] = (char *)"";
-            add_game(fld[0], fld[1], fld[2], fld[3], fld[4], (unsigned)strtoul(fld[5], NULL, 10), fld[9]);
+            while (nf < 16) fld[nf++] = (char *)"";
+            if (nf >= 13) {
+                add_game(fld[0], fld[1], fld[2], fld[3], fld[4], (unsigned)strtoul(fld[5], NULL, 10), fld[12]);
+                if (ngames > 0) {
+                    Game *g = &games[ngames - 1];
+                    copy(g->developer, sizeof g->developer, fld[6]);
+                    copy(g->version, sizeof g->version, fld[7]);
+                    copy(g->source, sizeof g->source, fld[8]);
+                    copy(g->project_url, sizeof g->project_url, fld[9]);
+                    copy(g->download_url, sizeof g->download_url, fld[10]);
+                    copy(g->cover_path, sizeof g->cover_path, fld[11]);
+                }
+            } else {
+                add_game(fld[0], fld[1], fld[2], fld[3], fld[4], (unsigned)strtoul(fld[5], NULL, 10), fld[9]);
+            }
         }
         ln = nl ? nl + 1 : NULL;
     }
