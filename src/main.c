@@ -113,7 +113,7 @@ static void gfx_init(void) {
 
 static void gfx_begin(void) {
     draw_buf = (unsigned *)(UNCACHED(sceGeEdramGetAddr()) + back * FRAME_SIZE);
-    pspDebugScreenSetBase(draw_buf);
+    pspDebugScreenSetBase((u32 *)draw_buf);
 }
 
 static void gfx_end(void) {
