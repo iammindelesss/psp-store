@@ -81,6 +81,7 @@ typedef struct {
 } DownloadJob;
 static DownloadJob dlq[MAX_DOWNLOADS];
 static int ndlq = 0;
+static int dl_sel = 0;
 
 static const char *dl_state_name(DownloadState s) {
     switch (s) {
@@ -606,6 +607,35 @@ static void load_settings(void) {
     fclose(f);
 }
 
+static void remove_download(int idx) {
+    int i;
+    if (idx < 0 || idx >= ndlq || !dlq[idx].used) return;
+    for (i = idx; i < ndlq - 1; i++) dlq[i] = dlq[i + 1];
+    ndlq--;
+    if (dl_sel >= ndlq) dl_sel = ndlq ? ndlq - 1 : 0;
+}
+
+static void retry_download(int idx) {
+    if (idx < 0 || idx >= ndlq || !dlq[idx].used) return;
+    if (dlq[idx].state != DL_FAILED && dlq[idx].state != DL_CANCELLED) return;
+    dlq[idx].state = DL_QUEUED;
+    dlq[idx].downloaded = 0;
+    dlq[idx].total = 0;
+    dlq[idx].error[0] = 0;
+}
+
+static void clear_completed(void) {
+    int i = 0;
+    while (i < ndlq) {
+        if (dlq[i].used && dlq[i].state == DL_COMPLETED) {
+            int j;
+            for (j = i; j < ndlq - 1; j++) dlq[j] = dlq[j + 1];
+            ndlq--;
+        } else i++;
+    }
+    if (dl_sel >= ndlq) dl_sel = ndlq ? ndlq - 1 : 0;
+}
+
 static int enqueue_download(const char *id, const char *title, const char *url) {
     int i;
     if (!id || !id[0] || !title || !title[0]) return 0;
@@ -763,6 +793,17 @@ static void update(void) {
                 scroll = 0;
                 rebuild();
             }
+        }
+        break;
+    case T_DOWN:
+        if (ndlq > 0) {
+            if (pressed & PSP_CTRL_DOWN && dl_sel < ndlq - 1) dl_sel++;
+            if (pressed & PSP_CTRL_UP && dl_sel > 0) dl_sel--;
+            if (pressed & CONFIRM) {
+                if (dlq[dl_sel].state == DL_QUEUED) { remove_download(dl_sel); set_status("Removed from queue"); }
+                else if (dlq[dl_sel].state == DL_FAILED || dlq[dl_sel].state == DL_CANCELLED) { retry_download(dl_sel); set_status("Queued for retry"); }
+            }
+            if (pressed & PSP_CTRL_SQUARE) { clear_completed(); set_status("Completed cleared"); }
         }
         break;
     case T_SET:
@@ -988,6 +1029,7 @@ static void draw_hints(void) {
     else if (tab == T_LIB || tab == T_FAV || (tab == T_CAT && cat_browse))
         h = tab == T_CAT ? "L/R Tabs   D-pad Move   X Open   [] Fav   O Back" : "L/R Tabs   D-pad Move   X Open   [] Favourite";
     else if (tab == T_CAT) h = "L/R Tabs   D-pad Move   X Browse";
+    else if (tab == T_DOWN) h = "L/R Tabs   D-pad Move   X Remove/Retry   [] Clear completed";
     else if (tab == T_SET) h = "L/R Tabs   D-pad Move   X Apply theme";
     if (status_timer > 0) text_center(32, TH.accent, status);
     else text_center(32, TH.dim, h);
@@ -1020,9 +1062,11 @@ static void draw(void) {
         } else {
             for (i = 0; i < ndlq && i < 8; i++) {
                 char buf[64];
+                unsigned tc = (i == dl_sel) ? TH.accent : TH.text;
                 if (!dlq[i].used) continue;
+                if (i == dl_sel) frame_rect(10, y - 2, 460, 14, 1, TH.accent);
                 sprintf(buf, "%s - %s", dlq[i].title, dl_state_name(dlq[i].state));
-                text_trunc(2, y / 8, TH.text, buf, 60);
+                text_trunc(2, y / 8, tc, buf, 60);
                 if (dlq[i].state == DL_FAILED && dlq[i].error[0]) {
                     sprintf(buf, "  err: %s", dlq[i].error);
                     text_trunc(2, (y / 8) + 1, TH.dim, buf, 60);
