@@ -377,6 +377,37 @@ static int is_duplicate_title(const char *title) {
     return 0;
 }
 
+static void sanitize_field(char *s) {
+    int i;
+    for (i = 0; s[i]; i++) if (s[i] == '\\t' || s[i] == '\\n' || s[i] == '\\r') s[i] = ' ';
+}
+
+static int save_catalogue(void) {
+    char path[300], tmp[320];
+    FILE *f;
+    int i;
+    snprintf(path, sizeof path, "%scatalogue.tsv", base_dir);
+    snprintf(tmp, sizeof tmp, "%scatalogue.tsv.tmp", base_dir);
+    f = fopen(tmp, "wb");
+    if (!f) return 0;
+    fprintf(f, "id\\ttitle\\tcategories\\tlicence\\tfiletype\\tsize\\tdeveloper\\tversion\\tsource\\tproject_url\\tdownload_url\\tcover_path\\tdescription\\n");
+    for (i = 0; i < ngames; i++) {
+        Game g = games[i];
+        sanitize_field(g.id); sanitize_field(g.title); sanitize_field(g.cats); sanitize_field(g.lic);
+        sanitize_field(g.ftype); sanitize_field(g.developer); sanitize_field(g.version); sanitize_field(g.source);
+        sanitize_field(g.project_url); sanitize_field(g.download_url); sanitize_field(g.cover_path); sanitize_field(g.desc);
+        if (fprintf(f, "%s\\t%s\\t%s\\t%s\\t%s\\t%u\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n",
+                    g.id, g.title, g.cats, g.lic, g.ftype, g.size, g.developer, g.version, g.source,
+                    g.project_url, g.download_url, g.cover_path, g.desc) < 0) {
+            fclose(f); remove(tmp); return 0;
+        }
+    }
+    if (fclose(f) != 0) { remove(tmp); return 0; }
+    remove(path);
+    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
+    return 1;
+}
+
 static int load_catalogue(void) {
     char path[300];
     FILE *f;
