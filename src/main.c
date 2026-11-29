@@ -662,7 +662,13 @@ static int save_queue(void) {
     if (!f) return 0;
     for (i = 0; i < ndlq; i++) {
         if (!dlq[i].used) continue;
-        fprintf(f, "%s\\t%s\\t%s\\t%s\\t%d\\t%s\\n", dlq[i].id, dlq[i].title, dlq[i].url, dlq[i].dest, (int)dlq[i].state, dlq[i].error);
+        /* sanitize fields in a temp copy */
+    char sid[40], stitle[48], surl[128], sdest[128], serr[64];
+    copy(sid, sizeof sid, dlq[i].id); copy(stitle, sizeof stitle, dlq[i].title);
+    copy(surl, sizeof surl, dlq[i].url); copy(sdest, sizeof sdest, dlq[i].dest);
+    copy(serr, sizeof serr, dlq[i].error);
+    sanitize_field(sid); sanitize_field(stitle); sanitize_field(surl); sanitize_field(sdest); sanitize_field(serr);
+    fprintf(f, "%s\\t%s\\t%s\\t%s\\t%d\\t%s\\n", sid, stitle, surl, sdest, (int)dlq[i].state, serr);
     }
     if (fclose(f) != 0) { remove(tmp); return 0; }
     remove(path);
@@ -685,14 +691,19 @@ static void load_queue(void) {
         while (nf < 6) fld[nf++] = (char *)"";
         /* strip newline */
         size_t L = strlen(fld[5]); if (L && fld[5][L-1] == '\\n') fld[5][L-1] = 0;
+        int dup = 0, st;
         if (!fld[0][0] || !fld[1][0]) continue;
+        for (i = 0; i < ndlq; i++) if (dlq[i].used && strcmp(dlq[i].id, fld[0]) == 0) { dup = 1; break; }
+        if (dup) continue;
+        st = atoi(fld[4]);
+        if (st < 0 || st > DL_CANCELLED) st = DL_QUEUED;
         memset(&dlq[ndlq], 0, sizeof(dlq[ndlq]));
         dlq[ndlq].used = 1;
         copy(dlq[ndlq].id, sizeof dlq[ndlq].id, fld[0]);
         copy(dlq[ndlq].title, sizeof dlq[ndlq].title, fld[1]);
         copy(dlq[ndlq].url, sizeof dlq[ndlq].url, fld[2]);
         copy(dlq[ndlq].dest, sizeof dlq[ndlq].dest, fld[3]);
-        dlq[ndlq].state = (DownloadState)atoi(fld[4]);
+        dlq[ndlq].state = (DownloadState)st;
         if (dlq[ndlq].state == DL_CONNECTING || dlq[ndlq].state == DL_DOWNLOADING || dlq[ndlq].state == DL_VERIFYING)
             dlq[ndlq].state = DL_QUEUED;
         copy(dlq[ndlq].error, sizeof dlq[ndlq].error, fld[5]);
@@ -783,8 +794,10 @@ static void update(void) {
         if (pressed & CONFIRM) {
             Game *g = &games[detail_game];
             if (g->download_url[0]) {
-                if (enqueue_download(g->id, g->title, g->download_url)) { set_status("Added to download queue"); save_queue(); }
-                else set_status("Already queued or queue full");
+                if (enqueue_download(g->id, g->title, g->download_url)) {
+                    if (save_queue()) set_status("Added to download queue");
+                    else set_status("Added, but queue save failed");
+                } else set_status("Already queued or queue full");
             } else {
                 set_status("No download URL available");
             }
