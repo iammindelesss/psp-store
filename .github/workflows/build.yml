@@ -1,0 +1,20 @@
+name: Build EBOOT
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile with the PSP toolchain
+        run: docker run --rm -v "$PWD":/src -w /src pspdev/pspdev:latest make
+
+      - name: Upload the finished app
+        uses: actions/upload-artifact@v4
+        with:
+          name: PSPSTORE
+          path: EBOOT.PBP
