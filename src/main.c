@@ -14,6 +14,10 @@
 #include <pspdisplay.h>
 #include <pspctrl.h>
 #include <pspge.h>
+#include <pspnet.h>
+#include <pspnet_inet.h>
+#include <pspnet_resolver.h>
+#include <psphttp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -828,6 +832,55 @@ static void draw(void) {
     draw_hints();
 }
 
+/* --------------------------------------------------------------- network (Stage 1, untested) */
+static int net_ready = 0;
+
+static int net_init(void) {
+    int ret;
+    SceNetInitParam param;
+    memset(&param, 0, sizeof(param));
+    param.memory = malloc(0x20000);
+    if (!param.memory) return 0;
+    param.size = 0x20000;
+    param.flags = 0;
+    ret = sceNetInit(&param);
+    if (ret < 0) return 0;
+    ret = sceNetInetInit();
+    if (ret < 0) return 0;
+    ret = sceNetResolverInit();
+    if (ret < 0) return 0;
+    ret = sceHttpInit(0x20000);
+    if (ret < 0) return 0;
+    net_ready = 1;
+    return 1;
+}
+
+/* Returns bytes read into buf, or negative on error. Caller provides buf/size. */
+static int http_get(const char *url, char *buf, int bufsize) {
+    int tid, cid, rid, read = 0, ret;
+    if (!net_ready || !url || !buf || bufsize <= 0) return -1;
+    tid = sceHttpCreateTemplate("PSPSTORE/0.2", 1, 1);
+    if (tid < 0) return tid;
+    cid = sceHttpCreateConnectionWithURL(tid, url, 0);
+    if (cid < 0) { sceHttpDeleteTemplate(tid); return cid; }
+    rid = sceHttpCreateRequestWithURL(cid, PSP_HTTP_METHOD_GET, url, 0);
+    if (rid < 0) { sceHttpDeleteConnection(cid); sceHttpDeleteTemplate(tid); return rid; }
+    ret = sceHttpSendRequest(rid, NULL, 0);
+    if (ret < 0) { sceHttpDeleteRequest(rid); sceHttpDeleteConnection(cid); sceHttpDeleteTemplate(tid); return ret; }
+    for (;;) {
+        int n = sceHttpReadData(rid, buf + read, bufsize - read - 1);
+        if (n < 0) { read = n; break; }
+        if (n == 0) break;
+        read += n;
+        if (read >= bufsize - 1) break;
+    }
+    if (read >= 0) buf[read] = 0;
+    sceHttpDeleteRequest(rid);
+    sceHttpDeleteConnection(cid);
+    sceHttpDeleteTemplate(tid);
+    return read;
+}
+
 /* ------------------------------------------------------------------- main */
 static int exit_cb(int a1, int a2, void *common) {
     (void)a1; (void)a2; (void)common;
@@ -864,6 +917,7 @@ int main(int argc, char **argv) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
 
+    net_init();
     if (!load_catalogue()) load_demo();
     load_favs();
     load_settings();
