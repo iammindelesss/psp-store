@@ -98,6 +98,8 @@ static int cat_browse = 0;
 static int sel = 0, scroll = 0;
 static int set_sel = 0;
 static int frame = 0;
+static char search_buf[64] = "";
+static int search_len = 0;
 static char status[64] = "";
 static int status_timer = 0;
 
@@ -386,6 +388,9 @@ static void rebuild(void) {
     nvis = 0;
     for (i = 0; i < ngames; i++) {
         int ok = (mode == 0) || (mode == 1 && (games[i].cat_mask & (1u << cat_filter))) || (mode == 2 && games[i].fav);
+        if (tab == T_SEARCH && search_len > 0) {
+            if (!strstr(games[i].title, search_buf)) ok = 0;
+        }
         if (ok) vis[nvis++] = i;
     }
     if (sel >= nvis) sel = nvis ? nvis - 1 : 0;
@@ -747,10 +752,16 @@ static void draw(void) {
         else if (cat_browse) draw_grid();
         else draw_catlist();
         break;
-    case T_SEARCH: draw_stub(T_SEARCH, "Search", "Custom QWERTY keyboard", "arrives in Stage 5"); break;
+    case T_SEARCH:
+        text(2, 4, TH.dim, "Search");
+        text(2, 6, TH.text, search_buf);
+        if (view) draw_detail(); else draw_grid();
+        break;
     case T_DOWN: draw_stub(T_DOWN, "Downloads", "Queue, progress and resume", "arrive in Stage 6"); break;
-    case T_APPS: draw_stub(T_APPS, "Apps", "PSP applications", "arriving in later stages"); break;
-    case T_MEDIA: draw_stub(T_MEDIA, "Media", "Music and video", "arriving in later stages"); break;
+    case T_APPS:
+    case T_MEDIA:
+        if (view) draw_detail(); else draw_grid();
+        break;
     case T_SET: draw_settings(); break;
     }
     draw_hints();
