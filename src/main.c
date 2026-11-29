@@ -58,6 +58,26 @@ typedef struct {
 
 static Game games[MAX_GAMES];
 static int ngames = 0;
+
+/* ---- modular source registry (metadata only, no fake entries) ---- */
+typedef enum { SRC_UNKNOWN, SRC_OK, SRC_FAIL, SRC_BLOCKED } SrcStatus;
+typedef struct {
+    const char *name;
+    const char *url;
+    SrcStatus status;
+    unsigned last_update;
+    int entry_count;
+    char last_error[64];
+} Source;
+static Source sources[] = {
+    {"Brewology", "https://store.brewology.com/psp/", SRC_UNKNOWN, 0, 0, ""},
+    {"GameBrew", "https://www.gamebrew.org/", SRC_UNKNOWN, 0, 0, ""},
+    {"PSPDEV Homebrew", "https://github.com/pspdev/homebrew", SRC_UNKNOWN, 0, 0, ""},
+    {"PSP Homebrew Community", "https://github.com/psp-homebrew-community", SRC_UNKNOWN, 0, 0, ""},
+    {"PPSSPP Demos/Homebrew", "https://www.ppsspp.org/", SRC_UNKNOWN, 0, 0, ""},
+    {"Archive.org PSP Homebrew", "https://archive.org/details/psp-homebrew", SRC_UNKNOWN, 0, 0, ""},
+};
+#define NSOURCES (sizeof(sources)/sizeof(sources[0]))
 static int vis[MAX_GAMES];
 static int nvis = 0;
 static int cat_count[NCATS];
@@ -310,6 +330,7 @@ static void add_game(const char *id, const char *title, const char *cats, const 
     Game *g;
     int i;
     if (ngames >= MAX_GAMES) return;
+    if (is_duplicate_title(title)) return;
     g = &games[ngames++];
     memset(g, 0, sizeof(*g));
     copy(g->id, sizeof g->id, id);
@@ -322,6 +343,21 @@ static void add_game(const char *id, const char *title, const char *cats, const 
     for (i = 0; i < NCATS; i++)
         if (strstr(g->cats, CATS[i])) g->cat_mask |= 1u << i;
     if (g->cat_mask == 0) g->cat_mask = 1u << (NCATS - 1);
+}
+
+/* Duplicate detection: returns 1 if a game with same normalised title exists */
+static int is_duplicate_title(const char *title) {
+    int i;
+    char a[48], b[48];
+    int j;
+    for (j = 0; title[j] && j < 47; j++) a[j] = (char)(title[j] >= 'A' && title[j] <= 'Z' ? title[j] + 32 : title[j]);
+    a[j] = 0;
+    for (i = 0; i < ngames; i++) {
+        for (j = 0; games[i].title[j] && j < 47; j++) b[j] = (char)(games[i].title[j] >= 'A' && games[i].title[j] <= 'Z' ? games[i].title[j] + 32 : games[i].title[j]);
+        b[j] = 0;
+        if (strcmp(a, b) == 0) return 1;
+    }
+    return 0;
 }
 
 static int load_catalogue(void) {
