@@ -128,6 +128,7 @@ static int cat_sel = 0;
 static int cat_browse = 0;
 static int sel = 0, scroll = 0;
 static int set_sel = 0;
+static int sort_mode = 0; /* 0 A-Z, 1 Z-A */
 static int frame = 0;
 static char search_buf[64] = "";
 static int search_len = 0;
@@ -489,15 +490,37 @@ static void count_cats(void) {
             if (games[i].cat_mask & (1u << c)) cat_count[c]++;
 }
 
+static char *istrstr(const char *hay, const char *needle) {
+    if (!*needle) return (char *)hay;
+    for (; *hay; hay++) {
+        const char *h = hay, *n = needle;
+        while (*h && *n && (*h == *n || (*h >= 'A' && *h <= 'Z' && *h + 32 == *n) || (*h >= 'a' && *h <= 'z' && *h - 32 == *n))) { h++; n++; }
+        if (!*n) return (char *)hay;
+    }
+    return NULL;
+}
+
 static void rebuild(void) {
     int i;
     nvis = 0;
     for (i = 0; i < ngames; i++) {
         int ok = (mode == 0) || (mode == 1 && (games[i].cat_mask & (1u << cat_filter))) || (mode == 2 && games[i].fav);
         if (tab == T_SEARCH && search_len > 0) {
-            if (!strstr(games[i].title, search_buf)) ok = 0;
+            /* case-insensitive search across fields */
+            ok = ok && (istrstr(games[i].title, search_buf) || istrstr(games[i].desc, search_buf) ||
+                        istrstr(games[i].developer, search_buf) || istrstr(games[i].cats, search_buf) ||
+                        istrstr(games[i].source, search_buf));
         }
         if (ok) vis[nvis++] = i;
+    }
+    /* sort */
+    for (i = 0; i < nvis - 1; i++) {
+        int j;
+        for (j = i + 1; j < nvis; j++) {
+            int cmp = strcmp(games[vis[i]].title, games[vis[j]].title);
+            if (sort_mode == 1) cmp = -cmp;
+            if (cmp > 0) { int t = vis[i]; vis[i] = vis[j]; vis[j] = t; }
+        }
     }
     if (sel >= nvis) sel = nvis ? nvis - 1 : 0;
     if (scroll > sel / 4) scroll = sel / 4;
