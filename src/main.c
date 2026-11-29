@@ -662,6 +662,7 @@ static void update(void) {
     switch (tab) {
     case T_LIB:
     case T_FAV:
+        if (pressed & PSP_CTRL_TRIANGLE) { sort_mode ^= 1; rebuild(); set_status(sort_mode ? "Sort: Z-A" : "Sort: A-Z"); }
         grid_input();
         break;
     case T_SEARCH:
@@ -809,9 +810,9 @@ static void draw_keyboard(void) {
 static void draw_grid(void) {
     int r, c;
     char hdr[64];
-    if (mode == 1) sprintf(hdr, "%s - %d games", CATS[cat_filter], nvis);
-    else if (mode == 2) sprintf(hdr, "Favourites - %d", nvis);
-    else sprintf(hdr, "Library - %d games%s", nvis, using_demo ? " (demo data)" : "");
+    if (mode == 1) sprintf(hdr, "%s - %d  [%s]", CATS[cat_filter], nvis, sort_mode ? "Z-A" : "A-Z");
+    else if (mode == 2) sprintf(hdr, "Favourites - %d  [%s]", nvis, sort_mode ? "Z-A" : "A-Z");
+    else sprintf(hdr, "Library - %d games  [%s]", nvis, sort_mode ? "Z-A" : "A-Z");
     text(2, 4, TH.dim, hdr);
 
     if (nvis == 0) {
