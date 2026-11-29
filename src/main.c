@@ -608,6 +608,7 @@ static void load_settings(void) {
 
 static int enqueue_download(const char *id, const char *title, const char *url) {
     int i;
+    if (!id || !id[0] || !title || !title[0]) return 0;
     for (i = 0; i < ndlq; i++)
         if (dlq[i].used && strcmp(dlq[i].id, id) == 0) return 0; /* duplicate */
     if (ndlq >= MAX_DOWNLOADS) return 0;
@@ -615,7 +616,7 @@ static int enqueue_download(const char *id, const char *title, const char *url) 
     dlq[ndlq].used = 1;
     copy(dlq[ndlq].id, sizeof dlq[ndlq].id, id);
     copy(dlq[ndlq].title, sizeof dlq[ndlq].title, title);
-    copy(dlq[ndlq].url, sizeof dlq[ndlq].url, url);
+    if (url) copy(dlq[ndlq].url, sizeof dlq[ndlq].url, url);
     dlq[ndlq].state = DL_QUEUED;
     ndlq++;
     return 1;
@@ -1022,6 +1023,11 @@ static void draw(void) {
                 if (!dlq[i].used) continue;
                 sprintf(buf, "%s - %s", dlq[i].title, dl_state_name(dlq[i].state));
                 text_trunc(2, y / 8, TH.text, buf, 60);
+                if (dlq[i].state == DL_FAILED && dlq[i].error[0]) {
+                    sprintf(buf, "  err: %s", dlq[i].error);
+                    text_trunc(2, (y / 8) + 1, TH.dim, buf, 60);
+                    y += 8;
+                }
                 y += 16;
             }
         }
