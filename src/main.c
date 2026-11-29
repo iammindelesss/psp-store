@@ -100,6 +100,9 @@ static int set_sel = 0;
 static int frame = 0;
 static char search_buf[64] = "";
 static int search_len = 0;
+static int kb_row = 0, kb_col = 0;
+static int kb_shift = 0;
+static int kb_mode = 0; /* 0 = keyboard, 1 = results */
 static char status[64] = "";
 static int status_timer = 0;
 
@@ -482,6 +485,7 @@ static void on_tab_change(void) {
     cat_browse = 0;
     sel = 0;
     scroll = 0;
+    if (tab == T_SEARCH) { kb_mode = 0; }
     if (tab == T_FAV) mode = 2;
     else mode = 0;
     rebuild();
@@ -533,6 +537,32 @@ static void update(void) {
     case T_LIB:
     case T_FAV:
         grid_input();
+        break;
+    case T_SEARCH:
+        if (kb_mode == 0) {
+            if (pressed & PSP_CTRL_UP) { if (kb_row > 0) kb_row--; }
+            if (pressed & PSP_CTRL_DOWN) { if (kb_row < 3) kb_row++; }
+            if (pressed & PSP_CTRL_LEFT) { if (kb_col > 0) kb_col--; }
+            if (pressed & PSP_CTRL_RIGHT) { if (kb_col < 10) kb_col++; }
+            if (pressed & CONFIRM) {
+                const char *k = KB_ROWS[kb_row][kb_col];
+                if (!k) {}
+                else if (strcmp(k, "SHF") == 0) kb_shift = !kb_shift;
+                else if (strcmp(k, "SPC") == 0) { if (search_len < 63) { search_buf[search_len++] = ' '; search_buf[search_len] = 0; } }
+                else if (strcmp(k, "BSP") == 0) { if (search_len > 0) search_buf[--search_len] = 0; }
+                else if (strcmp(k, "CLR") == 0) { search_len = 0; search_buf[0] = 0; }
+                else if (strcmp(k, "ENT") == 0) { kb_mode = 1; rebuild(); }
+                else {
+                    char ch = k[0];
+                    if (!kb_shift) ch = ch + 32;
+                    if (search_len < 63) { search_buf[search_len++] = ch; search_buf[search_len] = 0; }
+                }
+            }
+            if (pressed & BACK) { kb_mode = 1; rebuild(); }
+        } else {
+            if (pressed & BACK) kb_mode = 0;
+            grid_input();
+        }
         break;
     case T_CAT:
         if (cat_browse) {
@@ -617,6 +647,37 @@ static void draw_cover(int x, int y, int w, int h, const Game *g) {
 static int pulse(void) {
     int t = (frame * 6) & 511;
     return t > 255 ? 511 - t : t;
+}
+
+static const char *KB_ROWS[4][11] = {
+    {"Q","W","E","R","T","Y","U","I","O","P",NULL},
+    {"A","S","D","F","G","H","J","K","L",NULL,NULL},
+    {"Z","X","C","V","B","N","M",NULL,NULL,NULL,NULL},
+    {"SHF","SPC","BSP","CLR","ENT",NULL,NULL,NULL,NULL,NULL,NULL}
+};
+
+static void draw_keyboard(void) {
+    int r, c;
+    /* search text */
+    rrect(14, 40, 452, 24, TH.panel);
+    text(3, 6, TH.dim, "Query:");
+    text(10, 6, TH.text, search_buf);
+    for (r = 0; r < 4; r++) {
+        for (c = 0; c < 11; c++) {
+            const char *k = KB_ROWS[r][c];
+            int x, y, w = 38;
+            if (!k) continue;
+            if (r == 3) w = 80;
+            x = 14 + c * 42;
+            y = 72 + r * 46;
+            if (r == 1) x += 21;
+            if (r == 2) x += 42;
+            if (r == 3) x = 14 + c * 92;
+            rrect(x, y, w, 32, (kb_row==r && kb_col==c) ? mix(TH.panel, TH.accent, 120) : TH.panel);
+            text((x/7)+1, (y/8)+1, (kb_row==r && kb_col==c) ? TH.accent : TH.text, k);
+        }
+    }
+    text_center(32, TH.dim, "D-pad Move  X Select  O Back to results");
 }
 
 static void draw_grid(void) {
@@ -754,8 +815,8 @@ static void draw(void) {
         break;
     case T_SEARCH:
         text(2, 4, TH.dim, "Search");
-        text(2, 6, TH.text, search_buf);
-        if (view) draw_detail(); else draw_grid();
+        if (kb_mode == 0) draw_keyboard();
+        else if (view) draw_detail(); else draw_grid();
         break;
     case T_DOWN: draw_stub(T_DOWN, "Downloads", "Queue, progress and resume", "arrive in Stage 6"); break;
     case T_APPS:
