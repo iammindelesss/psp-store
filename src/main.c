@@ -652,6 +652,55 @@ static int enqueue_download(const char *id, const char *title, const char *url) 
     return 1;
 }
 
+static int save_queue(void) {
+    char path[300], tmp[320];
+    FILE *f;
+    int i;
+    snprintf(path, sizeof path, "%sdownloads.txt", base_dir);
+    snprintf(tmp, sizeof tmp, "%sdownloads.txt.tmp", base_dir);
+    f = fopen(tmp, "wb");
+    if (!f) return 0;
+    for (i = 0; i < ndlq; i++) {
+        if (!dlq[i].used) continue;
+        fprintf(f, "%s\\t%s\\t%s\\t%s\\t%d\\t%s\\n", dlq[i].id, dlq[i].title, dlq[i].url, dlq[i].dest, (int)dlq[i].state, dlq[i].error);
+    }
+    if (fclose(f) != 0) { remove(tmp); return 0; }
+    remove(path);
+    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
+    return 1;
+}
+
+static void load_queue(void) {
+    char path[300], ln[512];
+    FILE *f;
+    snprintf(path, sizeof path, "%sdownloads.txt", base_dir);
+    f = fopen(path, "rb");
+    if (!f) return;
+    while (fgets(ln, sizeof ln, f) && ndlq < MAX_DOWNLOADS) {
+        char *fld[6];
+        int nf = 0, i;
+        char *p = ln;
+        fld[0] = p;
+        while (*p && nf < 6) { if (*p == '\\t') { *p = 0; fld[nf++] = p + 1; } p++; }
+        while (nf < 6) fld[nf++] = (char *)"";
+        /* strip newline */
+        size_t L = strlen(fld[5]); if (L && fld[5][L-1] == '\\n') fld[5][L-1] = 0;
+        if (!fld[0][0] || !fld[1][0]) continue;
+        memset(&dlq[ndlq], 0, sizeof(dlq[ndlq]));
+        dlq[ndlq].used = 1;
+        copy(dlq[ndlq].id, sizeof dlq[ndlq].id, fld[0]);
+        copy(dlq[ndlq].title, sizeof dlq[ndlq].title, fld[1]);
+        copy(dlq[ndlq].url, sizeof dlq[ndlq].url, fld[2]);
+        copy(dlq[ndlq].dest, sizeof dlq[ndlq].dest, fld[3]);
+        dlq[ndlq].state = (DownloadState)atoi(fld[4]);
+        if (dlq[ndlq].state == DL_CONNECTING || dlq[ndlq].state == DL_DOWNLOADING || dlq[ndlq].state == DL_VERIFYING)
+            dlq[ndlq].state = DL_QUEUED;
+        copy(dlq[ndlq].error, sizeof dlq[ndlq].error, fld[5]);
+        ndlq++;
+    }
+    fclose(f);
+}
+
 static void set_status(const char *s) {
     copy(status, sizeof status, s);
     status_timer = 100;
@@ -734,7 +783,7 @@ static void update(void) {
         if (pressed & CONFIRM) {
             Game *g = &games[detail_game];
             if (g->download_url[0]) {
-                if (enqueue_download(g->id, g->title, g->download_url)) set_status("Added to download queue");
+                if (enqueue_download(g->id, g->title, g->download_url)) { set_status("Added to download queue"); save_queue(); }
                 else set_status("Already queued or queue full");
             } else {
                 set_status("No download URL available");
@@ -800,10 +849,10 @@ static void update(void) {
             if (pressed & PSP_CTRL_DOWN && dl_sel < ndlq - 1) dl_sel++;
             if (pressed & PSP_CTRL_UP && dl_sel > 0) dl_sel--;
             if (pressed & CONFIRM) {
-                if (dlq[dl_sel].state == DL_QUEUED) { remove_download(dl_sel); set_status("Removed from queue"); }
-                else if (dlq[dl_sel].state == DL_FAILED || dlq[dl_sel].state == DL_CANCELLED) { retry_download(dl_sel); set_status("Queued for retry"); }
+                if (dlq[dl_sel].state == DL_QUEUED) { remove_download(dl_sel); set_status("Removed from queue"); save_queue(); }
+                else if (dlq[dl_sel].state == DL_FAILED || dlq[dl_sel].state == DL_CANCELLED) { retry_download(dl_sel); set_status("Queued for retry"); save_queue(); }
             }
-            if (pressed & PSP_CTRL_SQUARE) { clear_completed(); set_status("Completed cleared"); }
+            if (pressed & PSP_CTRL_SQUARE) { clear_completed(); set_status("Completed cleared"); save_queue(); }
         }
         break;
     case T_SET:
@@ -1180,6 +1229,7 @@ int main(int argc, char **argv) {
     load_catalogue();
     load_favs();
     load_settings();
+    load_queue();
     set_sel = theme_idx;
     count_cats();
     rebuild();
