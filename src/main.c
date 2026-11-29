@@ -867,6 +867,11 @@ static int http_get(const char *url, char *buf, int bufsize) {
     if (rid < 0) { sceHttpDeleteConnection(cid); sceHttpDeleteTemplate(tid); return rid; }
     ret = sceHttpSendRequest(rid, NULL, 0);
     if (ret < 0) { sceHttpDeleteRequest(rid); sceHttpDeleteConnection(cid); sceHttpDeleteTemplate(tid); return ret; }
+    {
+        int status = 0;
+        sceHttpGetStatusCode(rid, &status);
+        if (status < 200 || status >= 300) { sceHttpDeleteRequest(rid); sceHttpDeleteConnection(cid); sceHttpDeleteTemplate(tid); return -status; }
+    }
     for (;;) {
         int n = sceHttpReadData(rid, buf + read, bufsize - read - 1);
         if (n < 0) { read = n; break; }
