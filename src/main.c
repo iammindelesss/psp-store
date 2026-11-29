@@ -1029,7 +1029,7 @@ int main(int argc, char **argv) {
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_DIGITAL);
 
     net_init();
-    if (!load_catalogue()) load_demo();
+    load_catalogue();
     load_favs();
     load_settings();
     set_sel = theme_idx;
