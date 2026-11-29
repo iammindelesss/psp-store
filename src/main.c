@@ -413,12 +413,14 @@ static int load_catalogue(void) {
             int nf = 0;
             char *p = ln;
             fld[nf++] = p;
+            int real_nf = 0;
             while (*p && nf < 16) {
                 if (*p == '\t') { *p = 0; fld[nf++] = p + 1; }
                 p++;
             }
+            real_nf = nf;
             while (nf < 16) fld[nf++] = (char *)"";
-            if (nf >= 13) {
+            if (real_nf >= 13) {
                 add_game(fld[0], fld[1], fld[2], fld[3], fld[4], (unsigned)strtoul(fld[5], NULL, 10), fld[12]);
                 if (ngames > 0) {
                     Game *g = &games[ngames - 1];
