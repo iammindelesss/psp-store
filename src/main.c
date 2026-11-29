@@ -29,7 +29,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define MAX_GAMES 600
 #define MAX_TSV (400 * 1024)
 #define NCATS 13
-#define VERSION "0.1 (Stage 4)"
+#define VERSION "0.2 (repaired)"
 
 #define RGB(r, g, b) (0xFF000000u | ((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
 
@@ -84,7 +84,7 @@ static int theme_idx = 0;
 static char base_dir[256] = "ms0:/PSP/GAME/PSPSTORE/";
 
 /* ------------------------------------------------------------- app state */
-enum { T_LIB, T_SEARCH, T_DOWN, T_CAT, T_FAV, T_UPD, T_SET, T_COUNT };
+enum { T_LIB, T_SEARCH, T_DOWN, T_CAT, T_FAV, T_APPS, T_MEDIA, T_SET, T_COUNT };
 
 static int running = 1;
 static int tab = T_LIB;
@@ -263,10 +263,15 @@ static void icon(int id, int cx, int cy, unsigned c, unsigned barc) {
             rect(cx - half, cy - 1 + i, half * 2 + 1, 1, c);
         }
         break;
-    case T_UPD: /* circular arrow */
-        ring(cx, cy, 8, 2, c);
-        rect(cx + 2, cy - 10, 8, 6, barc);
-        for (i = 0; i < 6; i++) rect(cx + 2, cy - 10 + i, 8 - i, 1, c);
+    case T_APPS: /* application icon: window */
+        frame_rect(cx - 9, cy - 9, 18, 18, 2, c);
+        rect(cx - 7, cy - 7, 14, 6, barc);
+        rect(cx - 7, cy + 1, 14, 6, barc);
+        break;
+    case T_MEDIA: /* music/video note */
+        rect(cx - 4, cy - 9, 4, 14, c);
+        disc(cx + 4, cy + 5, 4, c);
+        disc(cx - 6, cy + 5, 4, c);
         break;
     case T_SET: { /* gear */
         static const int dx[8] = {0, 1, 1, 1, 0, -1, -1, -1};
@@ -560,8 +565,23 @@ static void update(void) {
 
 /* ---------------------------------------------------------------- drawing */
 static void draw_background(void) {
-    int y;
+    int y, i;
     for (y = 0; y < SCR_H; y++) rect(0, y, SCR_W, 1, mix(TH.bg1, TH.bg2, y * 255 / (SCR_H - 1)));
+    /* lightweight animated floating particles */
+    for (i = 0; i < 18; i++) {
+        int px = (i * 97 + frame * (1 + (i % 3))) % SCR_W;
+        int py = (i * 53 + frame * (2 + (i % 2))) % SCR_H;
+        unsigned pc = mix(TH.accent, TH.bg2, 180 + (i % 5) * 12);
+        disc(px, py, 1 + (i % 2), pc);
+    }
+    /* subtle moving gradient band */
+    {
+        int band = (frame * 2) % SCR_W;
+        for (i = 0; i < 60; i++) {
+            int x = (band + i) % SCR_W;
+            rect(x, 0, 1, SCR_H, mix(TH.bg1, TH.accent, 8));
+        }
+    }
 }
 
 static void draw_tabbar(void) {
@@ -729,7 +749,8 @@ static void draw(void) {
         break;
     case T_SEARCH: draw_stub(T_SEARCH, "Search", "Custom QWERTY keyboard", "arrives in Stage 5"); break;
     case T_DOWN: draw_stub(T_DOWN, "Downloads", "Queue, progress and resume", "arrive in Stage 6"); break;
-    case T_UPD: draw_stub(T_UPD, "Updates", "Catalogue updates", "arrive in Stage 6"); break;
+    case T_APPS: draw_stub(T_APPS, "Apps", "PSP applications", "arriving in later stages"); break;
+    case T_MEDIA: draw_stub(T_MEDIA, "Media", "Music and video", "arriving in later stages"); break;
     case T_SET: draw_settings(); break;
     }
     draw_hints();
