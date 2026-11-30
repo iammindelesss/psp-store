@@ -17,6 +17,8 @@
 #include <pspnet.h>
 #include <pspnet_inet.h>
 #include <pspnet_resolver.h>
+#include <pspnet_apctl.h>
+#include <psputility_netmodules.h>
 #include <psphttp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -878,6 +880,10 @@ static void update(void) {
             save_settings();
             set_status("Theme saved");
         }
+        if (pressed & PSP_CTRL_SQUARE) {
+            if (!net_ready) { if (net_init()) set_status("Network initialised"); else set_status("Network init failed"); }
+            else { net_connect_start(); set_status("Connecting..."); }
+        }
         break;
     default:
         break;
@@ -1083,6 +1089,14 @@ static void draw_settings(void) {
             text(52, 16 + si, TH.accent, st);
         }
     }
+    /* network status */
+    {
+        const char *ns = (net_state==0)?"Not initialised":(net_state==1)?"Disconnected":(net_state==2)?"Connecting":(net_state==3)?"Obtaining IP":(net_state==4)?"Connected":"Failed/Timed out";
+        text(36, 23, TH.dim, "Network:");
+        text(46, 23, TH.text, ns);
+        if (net_state == 4) { text(36, 24, TH.dim, "IP:"); text(40, 24, TH.text, net_ip); }
+        text(36, 25, TH.dim, "Square: connect");
+    }
 }
 
 static void draw_hints(void) {
@@ -1152,18 +1166,27 @@ static void draw(void) {
 
 /* --------------------------------------------------------------- network (Stage 1, untested) */
 static int net_ready = 0;
+static volatile int net_state = 0; /* 0 not init,1 disconnected,2 connecting,3 obtaining ip,4 connected,5 failed */
+static char net_ip[16] = "0.0.0.0";
+static volatile int net_connecting = 0;
 
 static int net_init(void) {
     int ret;
+    if (net_ready) return 1;
+    if (sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON) < 0) return 0;
+    if (sceUtilityLoadNetModule(PSP_NET_MODULE_INET) < 0) { sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON); return 0; }
     ret = sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000);
-    if (ret < 0) return 0;
+    if (ret < 0) { sceUtilityUnloadNetModule(PSP_NET_MODULE_INET); sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON); return 0; }
     ret = sceNetInetInit();
-    if (ret < 0) return 0;
+    if (ret < 0) { sceNetTerm(); sceUtilityUnloadNetModule(PSP_NET_MODULE_INET); sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON); return 0; }
     ret = sceNetResolverInit();
-    if (ret < 0) return 0;
+    if (ret < 0) { sceNetInetTerm(); sceNetTerm(); sceUtilityUnloadNetModule(PSP_NET_MODULE_INET); sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON); return 0; }
+    ret = sceNetApctlInit(0x2000, 0x20);
+    if (ret < 0) { sceNetResolverTerm(); sceNetInetTerm(); sceNetTerm(); sceUtilityUnloadNetModule(PSP_NET_MODULE_INET); sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON); return 0; }
     ret = sceHttpInit(0x20000);
-    if (ret < 0) return 0;
+    if (ret < 0) { sceNetApctlTerm(); sceNetResolverTerm(); sceNetInetTerm(); sceNetTerm(); sceUtilityUnloadNetModule(PSP_NET_MODULE_INET); sceUtilityUnloadNetModule(PSP_NET_MODULE_COMMON); return 0; }
     net_ready = 1;
+    net_state = 1; /* disconnected */
     return 1;
 }
 
@@ -1196,6 +1219,42 @@ static int http_get(const char *url, char *buf, int bufsize) {
     sceHttpDeleteConnection(cid);
     sceHttpDeleteTemplate(tid);
     return read;
+}
+
+/* ---- Wi-Fi worker thread ---- */
+static int net_connect_thread(SceSize args, void *argp) {
+    int state = 0, timeout = 300; /* ~30s */
+    (void)args; (void)argp;
+    net_state = 2; /* connecting */
+    if (sceNetApctlConnect(1) < 0) { net_state = 5; net_connecting = 0; return 0; }
+    while (timeout-- > 0) {
+        if (sceNetApctlGetState(&state) < 0) { net_state = 5; net_connecting = 0; return 0; }
+        if (state == PSP_NET_APCTL_STATE_GETTING_IP) net_state = 3;
+        else if (state == PSP_NET_APCTL_STATE_GOT_IP) {
+            SceNetApctlInfo info;
+            memset(&info, 0, sizeof(info));
+            if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) >= 0) copy(net_ip, sizeof net_ip, info.ip);
+            net_state = 4;
+            net_connecting = 0;
+            return 0;
+        } else if (state == PSP_NET_APCTL_STATE_DISCONNECTED) {
+            /* still connecting */
+        }
+        sceKernelDelayThread(100000); /* 100ms */
+    }
+    net_state = 5; /* timeout */
+    net_connecting = 0;
+    return 0;
+}
+
+static void net_connect_start(void) {
+    int thid;
+    if (!net_ready || net_connecting) return;
+    net_connecting = 1;
+    net_state = 2;
+    thid = sceKernelCreateThread("net_connect", net_connect_thread, 0x11, 0x1000, 0, 0);
+    if (thid < 0) { net_state = 5; net_connecting = 0; return; }
+    sceKernelStartThread(thid, 0, NULL);
 }
 
 /* ------------------------------------------------------------------- main */
