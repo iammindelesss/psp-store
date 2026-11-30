@@ -1153,13 +1153,7 @@ static int net_ready = 0;
 
 static int net_init(void) {
     int ret;
-    SceNetInitParam param;
-    memset(&param, 0, sizeof(param));
-    param.memory = malloc(0x20000);
-    if (!param.memory) return 0;
-    param.size = 0x20000;
-    param.flags = 0;
-    ret = sceNetInit(&param);
+    ret = sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000);
     if (ret < 0) return 0;
     ret = sceNetInetInit();
     if (ret < 0) return 0;
