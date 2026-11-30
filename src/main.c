@@ -67,6 +67,12 @@ typedef struct {
 
 static Game games[MAX_GAMES];
 static int ngames = 0;
+static int net_ready = 0;
+static volatile int net_state = 0;
+static char net_ip[16] = "0.0.0.0";
+static volatile int net_connecting = 0;
+static int net_init(void);
+static void net_connect_start(void);
 static int is_duplicate_title(const char *title);
 
 /* ---- download manager (offline queue only) ---- */
@@ -1165,9 +1171,6 @@ static void draw(void) {
 }
 
 /* --------------------------------------------------------------- network (Stage 1, untested) */
-static int net_ready = 0;
-static volatile int net_state = 0; /* 0 not init,1 disconnected,2 connecting,3 obtaining ip,4 connected,5 failed */
-static char net_ip[16] = "0.0.0.0";
 static volatile int net_connecting = 0;
 
 static int net_init(void) {
