@@ -37,6 +37,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define MAX_TSV (400 * 1024)
 #define NCATS 18
 #define VERSION "0.2 (repaired)"
+#define DIAG 1
 
 #define RGB(r, g, b) (0xFF000000u | ((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
 
@@ -884,7 +885,7 @@ static void update(void) {
         if (pressed & CONFIRM) {
             theme_idx = set_sel;
             save_settings();
-            set_status("Theme saved");
+            { char tbuf[64]; sprintf(tbuf, "Theme changed F:%d", frame); set_status(tbuf); }
         }
         if (pressed & PSP_CTRL_SQUARE) {
             if (!net_ready) { if (net_init()) set_status("Network initialised"); else set_status("Network init failed"); }
@@ -1168,6 +1169,20 @@ static void draw(void) {
     case T_SET: draw_settings(); break;
     }
     draw_hints();
+#if DIAG
+    /* diagnostic markers */
+    rect(0, 0, 8, 8, RGB(255, 0, 0));
+    rect(SCR_W - 8, 0, 8, 8, RGB(0, 255, 0));
+    rect(0, SCR_H - 8, 8, 8, RGB(0, 0, 255));
+    rect(SCR_W - 8, SCR_H - 8, 8, 8, RGB(255, 255, 0));
+    /* horizontal midline */
+    rect(0, SCR_H / 2, SCR_W, 1, RGB(255, 255, 255));
+    {
+        char dbuf[64];
+        sprintf(dbuf, "F:%d B:%d", frame, back);
+        text(2, 1, RGB(255, 255, 255), dbuf);
+    }
+#endif
 }
 
 /* --------------------------------------------------------------- network (Stage 1, untested) */
