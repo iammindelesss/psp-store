@@ -38,6 +38,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define NCATS 18
 #define VERSION "0.2 (repaired)"
 #define DIAG 1
+#define ANIM 0
 
 #define RGB(r, g, b) (0xFF000000u | ((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
 
@@ -901,6 +902,7 @@ static void update(void) {
 static void draw_background(void) {
     int y, i;
     for (y = 0; y < SCR_H; y++) rect(0, y, SCR_W, 1, mix(TH.bg1, TH.bg2, y * 255 / (SCR_H - 1)));
+#if ANIM
     /* lightweight animated floating particles */
     for (i = 0; i < 18; i++) {
         int px = (i * 97 + frame * (1 + (i % 3))) % SCR_W;
@@ -916,6 +918,7 @@ static void draw_background(void) {
             rect(x, 0, 1, SCR_H, mix(TH.bg1, TH.accent, 8));
         }
     }
+#endif
 }
 
 static void draw_tabbar(void) {
