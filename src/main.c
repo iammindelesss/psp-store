@@ -193,12 +193,12 @@ static void gfx_init(void) {
 }
 
 static void gfx_begin(void) {
-    draw_buf = (unsigned *)(UNCACHED(sceGeEdramGetAddr()) + back * FRAME_SIZE);
+    draw_buf = (unsigned *)(UNCACHED(sceGeEdramGetAddr()) + (back + 1) * FRAME_SIZE);
 }
 
 static void gfx_end(void) {
     sceDisplayWaitVblankStart();
-    sceDisplaySetFrameBuf((void *)(UNCACHED(sceGeEdramGetAddr()) + back * FRAME_SIZE), BUF_W,
+    sceDisplaySetFrameBuf((void *)(UNCACHED(sceGeEdramGetAddr()) + (back + 1) * FRAME_SIZE), BUF_W,
                           PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
     back ^= 1;
 }
