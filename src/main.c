@@ -199,7 +199,7 @@ static void gfx_begin(void) {
 
 static void gfx_end(void) {
     sceDisplayWaitVblankStart();
-    sceDisplaySetFrameBuf((void *)((char *)sceGeEdramGetAddr() + back * FRAME_SIZE), BUF_W,
+    sceDisplaySetFrameBuf((void *)(UNCACHED(sceGeEdramGetAddr()) + back * FRAME_SIZE), BUF_W,
                           PSP_DISPLAY_PIXEL_FORMAT_8888, PSP_DISPLAY_SETBUF_NEXTFRAME);
     back ^= 1;
 }
