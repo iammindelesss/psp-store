@@ -20,7 +20,7 @@ LIBS = -lpspgu -lpspdisplay -lpspctrl
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSP STORE
 
-INCDIR = -Isrc
+INCDIR = src
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
