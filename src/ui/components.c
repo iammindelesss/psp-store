@@ -2,6 +2,7 @@
  * PSP Store - reusable UI components.
  */
 #include "core/config.h"
+#include "core/state.h"
 #include "graphics/primitives.h"
 #include "graphics/text.h"
 #include "ui/components.h"
