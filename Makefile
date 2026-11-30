@@ -1,14 +1,26 @@
 TARGET = PSPSTORE
-OBJS = src/main.o
+
+OBJS = src/main.o \
+       src/core/app.o \
+       src/core/state.o \
+       src/graphics/graphics.o \
+       src/graphics/primitives.o \
+       src/graphics/text.o \
+       src/input/controller.o \
+       src/ui/navigation.o \
+       src/ui/components.o \
+       src/ui/screens/home_screen.o
 
 CFLAGS = -O2 -G0 -Wall
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 
-LIBS = -lpspdebug -lpspdisplay -lpspge -lpspctrl -lpsphttp -lpspnet -lpspnet_inet -lpspnet_resolver
+LIBS = -lpspgu -lpspdisplay -lpspctrl
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSP STORE
+
+INCDIR = -Isrc
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
