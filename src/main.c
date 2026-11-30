@@ -65,6 +65,7 @@ typedef struct {
 
 static Game games[MAX_GAMES];
 static int ngames = 0;
+static int is_duplicate_title(const char *title);
 
 /* ---- download manager (offline queue only) ---- */
 typedef enum { DL_QUEUED, DL_CONNECTING, DL_DOWNLOADING, DL_VERIFYING, DL_COMPLETED, DL_FAILED, DL_CANCELLED } DownloadState;
@@ -159,6 +160,7 @@ static int cat_sel = 0;
 static int cat_browse = 0;
 static int sel = 0, scroll = 0;
 static int set_sel = 0;
+static const char *KB_ROWS[4][11];
 static int sort_mode = 0; /* 0 A-Z, 1 Z-A */
 static int frame = 0;
 static char search_buf[64] = "";
