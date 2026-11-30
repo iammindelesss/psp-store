@@ -39,6 +39,7 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define VERSION "0.2 (repaired)"
 #define DIAG 1
 #define ANIM 0
+#define USE_DEBUG_TEXT 0
 
 #define RGB(r, g, b) (0xFF000000u | ((unsigned)(b) << 16) | ((unsigned)(g) << 8) | (unsigned)(r))
 
@@ -264,9 +265,13 @@ static void line(int x0, int y0, int x1, int y1, unsigned c) {
 }
 
 static void text(int cx, int cy, unsigned c, const char *s) { /* cell coords: 7x8 px */
+#if USE_DEBUG_TEXT
     pspDebugScreenSetXY(cx, cy);
     pspDebugScreenSetTextColor(c);
     pspDebugScreenPuts(s);
+#else
+    (void)cx; (void)cy; (void)c; (void)s;
+#endif
 }
 
 static void text_center(int cy, unsigned c, const char *s) {
