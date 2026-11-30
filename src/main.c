@@ -1171,8 +1171,6 @@ static void draw(void) {
 }
 
 /* --------------------------------------------------------------- network (Stage 1, untested) */
-static volatile int net_connecting = 0;
-
 static int net_init(void) {
     int ret;
     if (net_ready) return 1;
