@@ -21,7 +21,7 @@
 #define ATLAS_H   (GLYPH_H * ATLAS_ROWS)   /* 64  */
 
 /* font8x8_basic[128][8] - public domain (Daniel Hepper / IBM VGA fonts).
-   Bit 7 (0x80) is the leftmost pixel of each row. */
+   Bit 0 (0x01) is the leftmost pixel of each row. */
 static const unsigned char font8x8_basic[128][8] = {
     {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
     {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
@@ -105,7 +105,7 @@ void text_init(void)
         for (row = 0; row < GLYPH_H; row++) {
             unsigned char bits = font8x8_basic[c][row];
             for (col = 0; col < GLYPH_W; col++) {
-                int px = (bits >> (7 - col)) & 1;
+                int px = (bits >> col) & 1;
                 int ax = (c % ATLAS_COLS) * GLYPH_W + col;
                 int ay = (c / ATLAS_COLS) * GLYPH_H + row;
                 atlas[ay * ATLAS_W + ax] = px ? 0xFFFFFFFFu : 0x00000000u;
