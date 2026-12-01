@@ -26,6 +26,9 @@ typedef enum {
 /* Number of selectable items on a screen (0 = empty screen). */
 int  screen_item_count(ScreenId id);
 
+/* Column count for grid layouts (1 = single-column list). */
+int  screen_columns(ScreenId id);
+
 /* Handle Cross on the given screen with the given selected index. */
 void screen_activate(ScreenId id, int sel);
 

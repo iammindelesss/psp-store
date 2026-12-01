@@ -53,6 +53,14 @@ int screen_item_count(ScreenId id)
     }
 }
 
+int screen_columns(ScreenId id)
+{
+    /* All current screens are single-column lists or empty states.
+       Grid screens will return their column count here. */
+    (void)id;
+    return 1;
+}
+
 void screen_activate(ScreenId id, int sel)
 {
     switch (id) {

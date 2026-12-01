@@ -94,10 +94,9 @@ void navigation_update(void)
     unsigned int p = g_input.pressed;
     unsigned int move = g_input.pressed | g_input.repeat;
     int count;
+    int cols;
 
-    /* Left/Right (and L/R) switch top-level tabs. */
-    if (p & PSP_CTRL_RIGHT)    nav_set_tab((g_app.tab + 1) % TAB_COUNT);
-    if (p & PSP_CTRL_LEFT)     nav_set_tab((g_app.tab + TAB_COUNT - 1) % TAB_COUNT);
+    /* L/R triggers switch top-level tabs. D-pad Left/Right never do. */
     if (p & PSP_CTRL_RTRIGGER) nav_set_tab((g_app.tab + 1) % TAB_COUNT);
     if (p & PSP_CTRL_LTRIGGER) nav_set_tab((g_app.tab + TAB_COUNT - 1) % TAB_COUNT);
 
@@ -105,13 +104,27 @@ void navigation_update(void)
     if (p & PSP_CTRL_START)
         nav_home();
 
-    /* Up/Down move the selection within the current screen. */
+    /* D-pad moves the selection within the current screen. */
     count = screen_item_count(nav_current());
     if (count > 0) {
-        if (move & PSP_CTRL_DOWN)
-            g_app.sel = (g_app.sel + 1) % count;
-        if (move & PSP_CTRL_UP)
-            g_app.sel = (g_app.sel + count - 1) % count;
+        cols = screen_columns(nav_current());
+        if (cols <= 1) {
+            /* List layout: Up/Down move through entries; Left/Right do nothing. */
+            if (move & PSP_CTRL_DOWN)
+                g_app.sel = (g_app.sel + 1) % count;
+            if (move & PSP_CTRL_UP)
+                g_app.sel = (g_app.sel + count - 1) % count;
+        } else {
+            /* Grid layout: Left/Right horizontal, Up/Down vertical (clamped). */
+            if (move & PSP_CTRL_RIGHT)
+                g_app.sel = (g_app.sel + 1 < count) ? g_app.sel + 1 : g_app.sel;
+            if (move & PSP_CTRL_LEFT)
+                g_app.sel = (g_app.sel - 1 >= 0) ? g_app.sel - 1 : g_app.sel;
+            if (move & PSP_CTRL_DOWN)
+                g_app.sel = (g_app.sel + cols < count) ? g_app.sel + cols : g_app.sel;
+            if (move & PSP_CTRL_UP)
+                g_app.sel = (g_app.sel - cols >= 0) ? g_app.sel - cols : g_app.sel;
+        }
     }
 
     /* Cross activates the selected item. */
