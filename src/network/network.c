@@ -13,6 +13,10 @@
  * that ever reads or mutates catalogue state. The UI can never observe a
  * half-updated catalogue or a torn status message.
  *
+ * Diagnostics: key lifecycle events are appended to "net.log" next to the
+ * EBOOT so that thread-creation, WLAN-switch, saved-profile and APCTL failures
+ * can be diagnosed on real hardware (where there is no console).
+ *
  * Verified PSPSDK entry points:
  *   sceUtilityLoadModule / sceUtilityUnloadModule   (psputility_modules.h)
  *   sceNetInit / sceNetTerm                          (pspnet.h)
@@ -54,12 +58,13 @@
 #include "network/catalogue_sync.h"
 
 #define NET_CONFIG_FILE   "net.cfg"
+#define NET_LOG_FILE      "net.log"
 #define NET_REFRESH_TMP   "catalogue.refresh"
 #define DEFAULT_SOURCE    "https://pspdev.github.io/homebrew/pkgi.txt"
 
 #define CONNECT_POLLS     600   /* 600 * 50ms = 30s association timeout */
 #define CONNECT_POLL_US   (50 * 1000)
-#define WORKER_STACK      0x4000
+#define WORKER_STACK      0x8000
 #define WORKER_PRIO       0x11
 #define IMPORT_BATCH      16    /* records imported per frame (UI thread) */
 #define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
@@ -108,6 +113,25 @@ static uint32_t g_last_applied_seq;
 static SyncStats g_cur_stats;
 
 NetStatus g_net;
+
+/* ---- diagnostics (append to net.log; never blocks the UI) ---- */
+static void diag(const char *fmt, ...)
+{
+    char path[300];
+    char line[160];
+    va_list ap;
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s%s", g_base_dir, NET_LOG_FILE);
+    f = fopen(path, "a");
+    if (!f)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    fprintf(f, "%s\n", line);
+    fclose(f);
+}
 
 /* ---- seqlock message helpers ---- */
 static void msg_begin(void) { g_msg.seq++; }   /* odd = writer active */
@@ -223,12 +247,17 @@ static void do_connect(void)
 {
     int state = 0;
     int i;
+    int sw;
+    int r;
 
-    if (sceWlanGetSwitchState() == 0) {
+    sw = sceWlanGetSwitchState() ? 1 : 0;
+    diag("connect: begin switch=%d", sw);
+    if (sw == 0) {
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
         g_msg.error = NET_ERR_SWITCH_OFF;
-        snprintf(g_msg.status, sizeof g_msg.status, "Wi-Fi switch is off");
+        snprintf(g_msg.status, sizeof g_msg.status,
+                 "Wi-Fi switch is OFF - turn it on");
         msg_end();
         return;
     }
@@ -240,17 +269,21 @@ static void do_connect(void)
     msg_end();
 
     /* Connect using the first saved profile (index 0). */
-    if (sceNetApctlConnect(0) < 0) {
+    r = sceNetApctlConnect(0);
+    if (r < 0) {
+        diag("connect: apctl connect failed r=%08x", r);
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
         g_msg.error = NET_ERR_NO_PROFILE;
-        snprintf(g_msg.status, sizeof g_msg.status, "No saved Wi-Fi profile");
+        snprintf(g_msg.status, sizeof g_msg.status,
+                 "No saved Wi-Fi profile on PSP");
         msg_end();
         return;
     }
 
     for (i = 0; i < CONNECT_POLLS; i++) {
         if (g_cancel) {
+            diag("connect: cancelled");
             msg_begin();
             g_msg.state = NET_STATE_DISCONNECTED;
             g_msg.error = NET_ERR_CANCELLED;
@@ -258,9 +291,12 @@ static void do_connect(void)
             msg_end();
             return;
         }
-        if (sceNetApctlGetState(&state) < 0)
+        if (sceNetApctlGetState(&state) < 0) {
+            diag("connect: getstate failed");
             break;
+        }
         if (state == PSP_NET_APCTL_STATE_GOT_IP) {
+            diag("connect: got ip");
             msg_begin();
             g_msg.state = NET_STATE_CONNECTED;
             g_msg.error = NET_ERR_NONE;
@@ -271,10 +307,12 @@ static void do_connect(void)
         sceKernelDelayThread(CONNECT_POLL_US);
     }
 
+    diag("connect: timeout last state=%d", state);
     msg_begin();
     g_msg.state = NET_STATE_DISCONNECTED;
     g_msg.error = NET_ERR_CONNECT_TIMEOUT;
-    snprintf(g_msg.status, sizeof g_msg.status, "Connection timed out");
+    snprintf(g_msg.status, sizeof g_msg.status,
+             "Connection timed out (state %d)", state);
     msg_end();
 }
 
@@ -294,6 +332,7 @@ static void do_refresh(void)
 
     snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
     r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status);
+    diag("refresh: download r=%d http=%d lines=%d", r, status, lines);
 
     if (r != 0) {
         /* Download failed: the temporary file is already removed and the
@@ -403,6 +442,7 @@ void network_init(void)
     };
     int i;
     int ok = 1;
+    int loadfail = 0;
 
     memset(&g_net, 0, sizeof g_net);
     memset(&g_msg, 0, sizeof g_msg);
@@ -427,10 +467,14 @@ void network_init(void)
     load_net_config();
     g_net.catalogue_count = catalogue_count();
 
+    diag("init: begin switch=%d source=%s", g_net.wlan_switch_on, g_net.source);
+
     for (i = 0; i < (int)(sizeof mods / sizeof mods[0]); i++) {
         int r = sceUtilityLoadModule(mods[i]);
         if (r < 0 && r != SCE_ERROR_MODULE_ALREADY_LOADED) {
+            diag("init: load module %d failed r=%08x", mods[i], r);
             ok = 0;
+            loadfail = 1;
             break;
         }
     }
@@ -441,25 +485,25 @@ void network_init(void)
         return;
     }
 
-    if (sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000) < 0) ok = 0;
+    if (sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000) < 0) { ok = 0; diag("init: net failed"); }
     else g_initmask |= INIT_NET;
 
-    if (ok && sceNetInetInit() < 0) ok = 0;
+    if (ok && sceNetInetInit() < 0) { ok = 0; diag("init: inet failed"); }
     else if (ok) g_initmask |= INIT_INET;
 
-    if (ok && sceNetApctlInit(0x1000, 0x20) < 0) ok = 0;
+    if (ok && sceNetApctlInit(0x1000, 0x20) < 0) { ok = 0; diag("init: apctl failed"); }
     else if (ok) g_initmask |= INIT_APCTL;
 
-    if (ok && sceNetResolverInit() < 0) ok = 0;
+    if (ok && sceNetResolverInit() < 0) { ok = 0; diag("init: resolver failed"); }
     else if (ok) g_initmask |= INIT_RESOLVER;
 
-    if (ok && sceHttpInit(0x20000) < 0) ok = 0;
+    if (ok && sceHttpInit(0x20000) < 0) { ok = 0; diag("init: http failed"); }
     else if (ok) g_initmask |= INIT_HTTP;
 
-    if (ok && sceSslInit(0x28000) < 0) ok = 0;
+    if (ok && sceSslInit(0x28000) < 0) { ok = 0; diag("init: ssl failed"); }
     else if (ok) g_initmask |= INIT_SSL;
 
-    if (ok && sceHttpsInit(0, 0, 0, 0) < 0) ok = 0;
+    if (ok && sceHttpsInit(0, 0, 0, 0) < 0) { ok = 0; diag("init: https failed"); }
     else if (ok) g_initmask |= INIT_HTTPS;
 
     if (ok)
@@ -467,22 +511,35 @@ void network_init(void)
 
     g_inited = 1;
 
-    if (!ok || !(g_initmask & INIT_HTTP)) {
+    /* The worker is required for any network action. It needs net + apctl
+       (connect); HTTP/SSL are only needed for refresh, so a partial init that
+       still has net+apctl gets a worker and can at least attempt a connection
+       and report a precise error. */
+    if (!(g_initmask & INIT_NET) || !(g_initmask & INIT_APCTL)) {
         g_net.error = NET_ERR_INIT;
         set_status("Network init failed");
+        diag("init: fatal (net/apctl missing) mask=%02x", g_initmask);
         return;
     }
 
-    /* Start the single reusable worker thread. */
     g_worker_run = 1;
     g_worker_thid = sceKernelCreateThread("net_worker", worker_thread,
                                           WORKER_PRIO, WORKER_STACK, 0, NULL);
     if (g_worker_thid >= 0) {
         sceKernelStartThread(g_worker_thid, 0, NULL);
+        diag("init: worker started thid=%d", g_worker_thid);
     } else {
         g_worker_thid = -1;
         g_net.error = NET_ERR_INIT;
-        set_status("Network worker unavailable");
+        set_status("Network worker thread failed");
+        diag("init: worker create failed thid=%d", g_worker_thid);
+        return;
+    }
+
+    if (!(g_initmask & INIT_HTTP)) {
+        g_net.error = NET_ERR_INIT;
+        set_status("Network limited: HTTP unavailable");
+        diag("init: http missing (refresh disabled)");
         return;
     }
 
@@ -492,6 +549,7 @@ void network_init(void)
     } else {
         set_status("Disconnected");
     }
+    (void)loadfail;
 }
 
 void network_shutdown(void)
@@ -501,11 +559,10 @@ void network_shutdown(void)
     if (!g_inited)
         return;
 
-    /* Signal cancellation and stop the worker loop. */
+    diag("shutdown: begin");
     g_cancel = 1;
     g_worker_run = 0;
 
-    /* Abort any in-progress UI-thread import and discard the staged file. */
     catalogue_sync_close();
     if (g_stage_path[0]) {
         catalogue_sync_remove(g_stage_path);
@@ -514,21 +571,22 @@ void network_shutdown(void)
     g_importing = 0;
     g_stage_ready = 0;
 
-    /* Wait for the worker to finish its current operation gracefully. It
-       observes g_cancel inside the connect loop and the HTTP read loop, so it
-       exits without being force-terminated while a request is active. */
+    /* Wait for the worker to finish gracefully; it observes g_cancel inside
+       the connect loop and the HTTP read loop. */
     if (g_worker_thid >= 0) {
         tries = SHUTDOWN_TRIES;
         while (tries-- > 0 && !g_worker_done)
             sceKernelDelayThread(50 * 1000);
-        if (!g_worker_done)
+        if (!g_worker_done) {
+            diag("shutdown: worker did not exit, forcing");
             sceKernelTerminateThread(g_worker_thid);   /* last resort only */
+        }
         sceKernelDeleteThread(g_worker_thid);
         g_worker_thid = -1;
     }
     catalogue_sync_close();
+    diag("shutdown: worker stopped");
 
-    /* Tear the stack down in reverse order, only what was initialised. */
     if (g_initmask & INIT_HTTPS)    sceHttpsEnd();
     if (g_initmask & INIT_SSL)      sceSslEnd();
     if (g_initmask & INIT_HTTP)     sceHttpEnd();
@@ -538,7 +596,6 @@ void network_shutdown(void)
     if (g_initmask & INIT_NET)      sceNetTerm();
     g_initmask = 0;
 
-    /* Unload modules in reverse order; ignore failures. */
     sceUtilityUnloadModule(PSP_MODULE_NET_SSL);
     sceUtilityUnloadModule(PSP_MODULE_NET_HTTP);
     sceUtilityUnloadModule(PSP_MODULE_NET_PARSEHTTP);
@@ -547,6 +604,7 @@ void network_shutdown(void)
     sceUtilityUnloadModule(PSP_MODULE_NET_COMMON);
 
     g_inited = 0;
+    diag("shutdown: done");
 }
 
 void network_poll(void)
@@ -593,13 +651,28 @@ void network_poll(void)
 
 void network_connect(void)
 {
+    diag("ui: connect pressed inited=%d thid=%d job=%d busy=%d imp=%d stage=%d",
+         g_inited, g_worker_thid, g_job, g_worker_busy, g_importing,
+         g_stage_ready);
+
     if (!g_inited || g_worker_thid < 0) {
-        set_status("Network unavailable");
+        g_net.error = NET_ERR_INIT;
+        set_status("Network unavailable (init failed)");
+        state_set_status("Network unavailable");
         return;
     }
-    if (g_job || g_worker_busy || g_importing || g_stage_ready)
-        return;   /* busy */
+    if (g_job || g_worker_busy || g_importing || g_stage_ready) {
+        set_status("Busy - a network operation is running");
+        state_set_status("Busy");
+        return;
+    }
+
+    /* Immediate, visible feedback before the worker even runs. */
     g_cancel = 0;
+    g_net.state = NET_STATE_CONNECTING;
+    g_net.error = NET_ERR_NONE;
+    set_status("Starting connection...");
+    state_set_status("Starting connection...");
     g_job = 1;
 }
 
@@ -607,10 +680,12 @@ void network_disconnect(void)
 {
     if (!g_inited || g_worker_thid < 0) {
         set_status("Network unavailable");
+        state_set_status("Network unavailable");
         return;
     }
     if (g_job || g_worker_busy || g_importing || g_stage_ready) {
         set_status("Busy");
+        state_set_status("Busy");
         return;
     }
     if (g_net.state == NET_STATE_CONNECTED) {
@@ -619,20 +694,38 @@ void network_disconnect(void)
         g_net.ip_address_valid = 0;
         g_net.error = NET_ERR_NONE;
         set_status("Disconnected");
+        state_set_status("Disconnected");
+        diag("ui: disconnected");
     } else {
         set_status("Not connected");
+        state_set_status("Not connected");
     }
 }
 
 void network_refresh(void)
 {
+    diag("ui: refresh pressed inited=%d thid=%d job=%d busy=%d imp=%d stage=%d",
+         g_inited, g_worker_thid, g_job, g_worker_busy, g_importing,
+         g_stage_ready);
+
     if (!g_inited || g_worker_thid < 0) {
-        set_status("Network unavailable");
+        g_net.error = NET_ERR_INIT;
+        set_status("Network unavailable (init failed)");
+        state_set_status("Network unavailable");
         return;
     }
-    if (g_job || g_worker_busy || g_importing || g_stage_ready)
-        return;   /* busy */
+    if (g_job || g_worker_busy || g_importing || g_stage_ready) {
+        set_status("Busy - a network operation is running");
+        state_set_status("Busy");
+        return;
+    }
+
+    /* Immediate, visible feedback before the worker even runs. */
     g_cancel = 0;
+    g_net.state = NET_STATE_REFRESHING;
+    g_net.error = NET_ERR_NONE;
+    set_status("Starting refresh...");
+    state_set_status("Starting refresh...");
     g_job = 2;
 }
 

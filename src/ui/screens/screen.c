@@ -319,7 +319,7 @@ static void draw_net_status_panel(void)
     int x = 20;
     int y = NAV_HEIGHT + 26;
     int w = SCR_WIDTH - 40;
-    int h = 56;
+    int h = 68;
 
     prim_round_rect(x, y, w, h, 6, COL_PANEL);
     prim_rect(x, y, 4, h, COL_ACCENT_DIM);
@@ -332,12 +332,16 @@ static void draw_net_status_panel(void)
                  network_state_name(g_net.state));
     text_draw(x + 12, y + 6, COL_TEXT, line);
 
-    snprintf(line, sizeof line, "Source: %s", g_net.source);
+    snprintf(line, sizeof line, "Status: %s",
+             g_net.status[0] ? g_net.status : "-");
     text_draw(x + 12, y + 18, COL_TEXT_DIM, line);
+
+    snprintf(line, sizeof line, "Source: %s", g_net.source);
+    text_draw(x + 12, y + 30, COL_TEXT_DIM, line);
 
     network_format_last_refresh(when, sizeof when);
     snprintf(line, sizeof line, "Last refresh: %s", when);
-    text_draw(x + 12, y + 30, COL_TEXT_DIM, line);
+    text_draw(x + 12, y + 42, COL_TEXT_DIM, line);
 
     if (g_net.last_refresh_valid || g_net.entries_retrieved > 0)
         snprintf(line, sizeof line, "Catalogue: %d  (+%d / %d dup / %d bad)",
@@ -346,7 +350,7 @@ static void draw_net_status_panel(void)
     else
         snprintf(line, sizeof line, "Catalogue: %d entries (cached)",
                  catalogue_count());
-    text_draw(x + 12, y + 42, COL_ACCENT, line);
+    text_draw(x + 12, y + 54, COL_ACCENT, line);
 }
 
 /* ---- Renderer ---- */
@@ -446,7 +450,7 @@ void screen_draw(ScreenId id, int sel, int tab)
         component_header("Settings");
         draw_net_status_panel();
         component_list(SETTINGS_ITEMS, NUM_SETTINGS, sel, g_app.pulse,
-                       20, NAV_HEIGHT + 86, SCR_WIDTH - 40, 18, 6);
+                       20, NAV_HEIGHT + 98, SCR_WIDTH - 40, 16, 6);
         break;
 
     case SCR_THEME:
