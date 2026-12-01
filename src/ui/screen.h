@@ -33,6 +33,9 @@ int  screen_columns(ScreenId id);
 /* Handle Cross on the given screen with the given selected index. */
 void screen_activate(ScreenId id, int sel);
 
+/* Drop any cached search/filter results (call after catalogue changes). */
+void screen_invalidate(void);
+
 /* Render the screen (background, nav bar, content, hints, status). */
 void screen_draw(ScreenId id, int sel, int tab);
 

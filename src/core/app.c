@@ -103,6 +103,7 @@ int app_run(int argc, char **argv)
         graphics_end();
     }
 
+    catalogue_save(g_base_dir);
     catalogue_shutdown();
     graphics_term();
     sceKernelExitGame();

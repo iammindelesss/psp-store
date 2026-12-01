@@ -39,6 +39,7 @@ void nav_push(ScreenId id)
     if (g_depth < STACK_MAX)
         g_stack[g_depth++] = id;
     g_app.sel = 0;
+    screen_invalidate();
 }
 
 void nav_pop(void)
@@ -46,6 +47,7 @@ void nav_pop(void)
     if (g_depth > 1) {
         g_depth--;
         g_app.sel = 0;
+        screen_invalidate();
     }
 }
 
@@ -55,6 +57,7 @@ void nav_set_tab(int tab)
     g_depth = 0;
     g_stack[g_depth++] = root_screen_for_tab(tab);
     g_app.sel = 0;
+    screen_invalidate();
 }
 
 void nav_home(void)

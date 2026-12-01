@@ -17,6 +17,15 @@ void component_empty_state(const char *title, const char *msg, const char *hint)
 void component_list(const char *const *items, int count, int sel, int pulse,
                     int x, int y, int w, int row_h, int max_rows);
 
+/* Title provider for component_list_source: return the string for a row. */
+typedef const char *(*ComponentTitleFn)(int index, void *ctx);
+
+/* Scrollable list backed by a title callback. Only visible rows are
+   materialised, so the list can span a dataset far larger than RAM. */
+void component_list_source(ComponentTitleFn fn, void *ctx, int count, int sel,
+                           int pulse, int x, int y, int w, int row_h,
+                           int max_rows);
+
 /* Animated selection outline around a rectangle. */
 void component_selection_highlight(int x, int y, int w, int h, int pulse);
 

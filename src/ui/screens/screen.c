@@ -4,16 +4,19 @@
  * Screens are data-driven. Each top-level tab maps to a root screen; the
  * Categories and Settings screens own selectable lists whose Cross handler
  * pushes a detail screen. Library, Search and Categories are backed by the
- * real catalogue data layer (no invented entries): an empty catalogue renders
- * an honest empty state, and populated screens list real entries.
+ * real, disk-backed catalogue (no invented entries): an empty catalogue
+ * renders an honest empty state, and populated screens page through real
+ * entries without loading the whole dataset into RAM.
  */
 #include <stdio.h>
+#include <string.h>
 
 #include "catalogue/catalogue.h"
 #include "core/config.h"
 #include "core/state.h"
 #include "graphics/primitives.h"
 #include "graphics/text.h"
+#include "input/keyboard.h"
 #include "ui/components.h"
 #include "ui/navigation.h"
 #include "ui/screen.h"
@@ -27,57 +30,74 @@ static const char *const CATEGORIES[] = {
 #define NUM_CATEGORIES ((int)(sizeof(CATEGORIES) / sizeof(CATEGORIES[0])))
 
 /* Real settings entries. */
-static const char *const SETTINGS_ITEMS[] = { "About PSP Store", "Themes" };
+static const char *const SETTINGS_ITEMS[] = {
+    "About PSP Store", "Themes", "Import catalogue"
+};
 #define NUM_SETTINGS ((int)(sizeof(SETTINGS_ITEMS) / sizeof(SETTINGS_ITEMS[0])))
 
-/* Scratch buffers for the list currently being rendered/navigated.
-   g_titles[i] points at the title of the catalogue entry shown in slot i;
-   g_indices[i] is that entry's catalogue index. */
-static const char *g_titles[CAT_MAX_ENTRIES];
-static int         g_indices[CAT_MAX_ENTRIES];
-static int         g_list_count;
+/* Upper bound on how many search/filter matches are held for display at once.
+   This is a UI batch limit, not a catalogue limit: the store itself is
+   unbounded and the Library browses every entry by global index. */
+#define UI_MAX_RESULTS 1024
 
-/* Rebuild the list for Library / Search / Category screens. */
-static void build_list(ScreenId id)
+/* Cached result set for the current Search / Category screen. */
+static int   g_res_idx[UI_MAX_RESULTS];
+static int   g_res_count;
+static int   g_res_valid;
+static ScreenId g_res_for;
+static int   g_res_param;
+static char  g_res_query[64];
+
+static void build_results(ScreenId id)
 {
-    int i, n = 0;
-
-    g_list_count = 0;
-
-    switch (id) {
-    case SCR_LIBRARY:
-        for (i = 0; i < catalogue_count() && n < CAT_MAX_ENTRIES; i++) {
-            CatEntry *e = catalogue_get(i);
-            if (!e)
-                continue;
-            g_indices[n] = i;
-            g_titles[n] = e->title;
-            n++;
-        }
-        break;
-
-    case SCR_SEARCH:
-        n = catalogue_search(g_app.search_query, g_indices, CAT_MAX_ENTRIES);
-        for (i = 0; i < n; i++) {
-            CatEntry *e = catalogue_get(g_indices[i]);
-            g_titles[i] = e ? e->title : "";
-        }
-        break;
-
-    case SCR_CATEGORY:
-        n = catalogue_filter_category(CATEGORIES[g_app.param],
-                                      g_indices, CAT_MAX_ENTRIES);
-        for (i = 0; i < n; i++) {
-            CatEntry *e = catalogue_get(g_indices[i]);
-            g_titles[i] = e ? e->title : "";
-        }
-        break;
-
-    default:
-        break;
+    if (id == SCR_LIBRARY) {
+        g_res_count = catalogue_count();
+        g_res_for = id;
+        g_res_valid = 1;
+        return;
     }
 
-    g_list_count = n;
+    if (g_res_valid && g_res_for == id) {
+        if (id == SCR_SEARCH && strcmp(g_res_query, g_app.search_query) == 0)
+            return;
+        if (id == SCR_CATEGORY && g_res_param == g_app.param)
+            return;
+    }
+
+    if (id == SCR_SEARCH) {
+        g_res_count = catalogue_search(g_app.search_query, g_res_idx, UI_MAX_RESULTS);
+        snprintf(g_res_query, sizeof g_res_query, "%s", g_app.search_query);
+    } else if (id == SCR_CATEGORY) {
+        g_res_count = catalogue_filter_category(CATEGORIES[g_app.param],
+                                                g_res_idx, UI_MAX_RESULTS);
+        g_res_param = g_app.param;
+    } else {
+        g_res_count = 0;
+    }
+    g_res_for = id;
+    g_res_valid = 1;
+}
+
+/* Map a display slot to a global catalogue index. */
+static int list_index(int slot)
+{
+    if (g_res_for == SCR_LIBRARY)
+        return slot;
+    if (slot < 0 || slot >= g_res_count)
+        return -1;
+    return g_res_idx[slot];
+}
+
+static const char *res_title(int slot, void *ctx)
+{
+    int idx;
+    CatEntry *e;
+    (void)ctx;
+    idx = list_index(slot);
+    if (idx < 0)
+        return "";
+    e = catalogue_get(idx);
+    return e ? e->title : "";
 }
 
 /* ---- Cross handlers ---- */
@@ -87,20 +107,53 @@ static void act_categories(int sel)
     nav_push(SCR_CATEGORY);
 }
 
+static void do_import(void)
+{
+    char path[300];
+    CatImportStats st;
+
+    snprintf(path, sizeof path, "%s%s", g_base_dir, "catalogue.manifest");
+    if (catalogue_import_manifest(path, &st) != 0) {
+        state_set_status("No manifest found");
+        return;
+    }
+    screen_invalidate();
+    state_set_status("Imported %d, %d dup, %d bad",
+                     st.imported, st.duplicates, st.rejected);
+}
+
 static void act_settings(int sel)
 {
     if (sel == 0)
         nav_push(SCR_ABOUT);
-    else
+    else if (sel == 1)
         nav_push(SCR_THEME);
+    else
+        do_import();
+}
+
+/* Open the native keyboard, submit the query, show matches. */
+static void do_search(void)
+{
+    char tmp[64];
+
+    if (!keyboard_open_text("Search catalogue", tmp, sizeof tmp))
+        return;   /* cancelled */
+
+    snprintf(g_app.search_query, sizeof g_app.search_query, "%s", tmp);
+    g_app.sel = 0;
+    screen_invalidate();
+    build_results(SCR_SEARCH);
+    state_set_status("%d result%s", g_res_count, g_res_count == 1 ? "" : "s");
 }
 
 /* Open the detail screen for the entry in the given list slot. */
 static void act_entry(int sel)
 {
-    if (sel < 0 || sel >= g_list_count)
+    int idx = list_index(sel);
+    if (idx < 0)
         return;
-    g_app.param = g_indices[sel];
+    g_app.param = idx;
     nav_push(SCR_ENTRY);
 }
 
@@ -109,10 +162,11 @@ int screen_item_count(ScreenId id)
 {
     switch (id) {
     case SCR_LIBRARY:
+        return catalogue_count();
     case SCR_SEARCH:
     case SCR_CATEGORY:
-        build_list(id);
-        return g_list_count;
+        build_results(id);
+        return g_res_count;
     case SCR_CATEGORIES: return NUM_CATEGORIES;
     case SCR_SETTINGS:   return NUM_SETTINGS;
     default:             return 0;
@@ -127,14 +181,19 @@ int screen_columns(ScreenId id)
     return 1;
 }
 
+void screen_invalidate(void)
+{
+    g_res_valid = 0;
+}
+
 void screen_activate(ScreenId id, int sel)
 {
     switch (id) {
     case SCR_CATEGORIES: act_categories(sel); break;
     case SCR_SETTINGS:   act_settings(sel);   break;
+    case SCR_SEARCH:     do_search();         break;
     case SCR_LIBRARY:
-    case SCR_SEARCH:
-    case SCR_CATEGORY:   build_list(id); act_entry(sel); break;
+    case SCR_CATEGORY:   build_results(id); act_entry(sel); break;
     default:                                 break;
     }
 }
@@ -142,11 +201,11 @@ void screen_activate(ScreenId id, int sel)
 static const char *hint_for(ScreenId id)
 {
     switch (id) {
+    case SCR_SEARCH:
+        return "X Type   O Back   L/R Tabs";
     case SCR_CATEGORIES:
     case SCR_SETTINGS:
-        return "Up/Down Select   X Open   O Back   L/R Tabs";
     case SCR_LIBRARY:
-    case SCR_SEARCH:
     case SCR_CATEGORY:
         return "Up/Down Select   X Open   O Back   L/R Tabs";
     case SCR_ENTRY:
@@ -225,25 +284,27 @@ void screen_draw(ScreenId id, int sel, int tab)
     switch (id) {
     case SCR_LIBRARY:
         component_header("Library");
-        build_list(id);
-        if (g_list_count > 0)
-            component_list(g_titles, g_list_count, sel, g_app.pulse,
-                           20, NAV_HEIGHT + 26, SCR_WIDTH - 40, 18, 8);
+        build_results(id);
+        if (g_res_count > 0)
+            component_list_source(res_title, (void *)0, g_res_count, sel,
+                                  g_app.pulse, 20, NAV_HEIGHT + 26,
+                                  SCR_WIDTH - 40, 18, 8);
         else
             component_empty_state("No entries yet",
                                   "Your catalogue is empty.",
-                                  "Homebrew entries appear here once added");
+                                  "Import a manifest from Settings");
         break;
 
     case SCR_SEARCH:
         component_header("Search");
-        build_list(id);
-        if (g_list_count > 0)
-            component_list(g_titles, g_list_count, sel, g_app.pulse,
-                           20, NAV_HEIGHT + 26, SCR_WIDTH - 40, 18, 8);
+        build_results(id);
+        if (g_res_count > 0)
+            component_list_source(res_title, (void *)0, g_res_count, sel,
+                                  g_app.pulse, 20, NAV_HEIGHT + 26,
+                                  SCR_WIDTH - 40, 18, 8);
         else if (g_app.search_query[0] == 0)
             component_empty_state("Search",
-                                  "Search the catalogue by title or description.",
+                                  "Press X to search by title or description.",
                                   "");
         else
             component_empty_state("No results",
@@ -268,10 +329,11 @@ void screen_draw(ScreenId id, int sel, int tab)
         char title[64];
         snprintf(title, sizeof title, "%s", CATEGORIES[g_app.param]);
         component_header(title);
-        build_list(id);
-        if (g_list_count > 0)
-            component_list(g_titles, g_list_count, sel, g_app.pulse,
-                           20, NAV_HEIGHT + 26, SCR_WIDTH - 40, 18, 8);
+        build_results(id);
+        if (g_res_count > 0)
+            component_list_source(res_title, (void *)0, g_res_count, sel,
+                                  g_app.pulse, 20, NAV_HEIGHT + 26,
+                                  SCR_WIDTH - 40, 18, 8);
         else
             component_empty_state("Empty category",
                                   "No entries in this category yet.",

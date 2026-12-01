@@ -124,6 +124,56 @@ void component_list(const char *const *items, int count, int sel, int pulse,
     }
 }
 
+void component_list_source(ComponentTitleFn fn, void *ctx, int count, int sel,
+                           int pulse, int x, int y, int w, int row_h,
+                           int max_rows)
+{
+    int top = 0;
+    int r;
+
+    (void)pulse;
+
+    if (!fn || count <= 0 || max_rows < 1)
+        return;
+    if (sel < 0)
+        sel = 0;
+    if (sel >= count)
+        sel = count - 1;
+
+    /* Keep the selection inside the visible window. */
+    if (sel < top)
+        top = sel;
+    if (sel >= top + max_rows)
+        top = sel - max_rows + 1;
+    if (top > count - max_rows)
+        top = count - max_rows;
+    if (top < 0)
+        top = 0;
+
+    for (r = 0; r < max_rows; r++) {
+        int idx = top + r;
+        int ry;
+        int active;
+        const char *title;
+
+        if (idx >= count)
+            break;
+        ry = y + r * row_h;
+        active = (idx == sel);
+        title = fn(idx, ctx);
+        if (!title)
+            title = "";
+
+        prim_rect(x, ry, w, row_h - 2, active ? COL_PANEL_HI : COL_PANEL);
+        if (active) {
+            prim_rect(x, ry, 4, row_h - 2, COL_ACCENT);
+            prim_frame(x, ry, w, row_h - 2, 1, COL_ACCENT_DIM);
+        }
+        text_draw(x + 10, ry + (row_h - 2 - 8) / 2,
+                  active ? COL_TEXT : COL_TEXT_DIM, title);
+    }
+}
+
 void component_selection_highlight(int x, int y, int w, int h, int pulse)
 {
     unsigned int bc = color_mix(COL_ACCENT, COL_TEXT, (pulse * 3) & 255);
@@ -155,10 +205,10 @@ void component_about(void)
     snprintf(buf, sizeof buf, "Version %s", APP_VERSION);
     text_draw(x + 18, y + 34, COL_TEXT, buf);
 
-    text_draw(x + 18, y + 58, COL_TEXT_DIM, "Milestone 2");
-    text_draw(x + 18, y + 70, COL_TEXT, "Functional UI Navigation");
+    text_draw(x + 18, y + 58, COL_TEXT_DIM, "Milestone 3");
+    text_draw(x + 18, y + 70, COL_TEXT, "Catalogue Foundation");
 
     text_draw(x + 18, y + 96, COL_TEXT_DIM, "A native homebrew store for the PSP.");
-    text_draw(x + 18, y + 108, COL_TEXT_DIM, "Catalogue, downloads and media");
-    text_draw(x + 18, y + 120, COL_TEXT_DIM, "arrive in later milestones.");
+    text_draw(x + 18, y + 108, COL_TEXT_DIM, "Disk-backed catalogue, import,");
+    text_draw(x + 18, y + 120, COL_TEXT_DIM, "search and media in later milestones.");
 }
