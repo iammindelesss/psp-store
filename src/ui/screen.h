@@ -20,6 +20,7 @@ typedef enum {
     SCR_SETTINGS,
     SCR_THEME,
     SCR_ABOUT,
+    SCR_ENTRY,      /* a single catalogue entry (param = catalogue index) */
     SCR_COUNT
 } ScreenId;
 

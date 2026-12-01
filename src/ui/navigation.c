@@ -85,6 +85,7 @@ void navigation_init(void)
     g_app.pulse = 0;
     g_app.status[0] = 0;
     g_app.status_timer = 0;
+    g_app.search_query[0] = 0;
     g_depth = 0;
     nav_set_tab(TAB_LIBRARY);
 }
@@ -107,6 +108,11 @@ void navigation_update(void)
     /* D-pad moves the selection within the current screen. */
     count = screen_item_count(nav_current());
     if (count > 0) {
+        /* Keep the selection in bounds if the item count changed. */
+        if (g_app.sel >= count)
+            g_app.sel = count - 1;
+        if (g_app.sel < 0)
+            g_app.sel = 0;
         cols = screen_columns(nav_current());
         if (cols <= 1) {
             /* List layout: Up/Down move through entries; Left/Right do nothing. */

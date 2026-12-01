@@ -25,9 +25,13 @@ typedef struct {
     int  pulse;         /* free-running animation phase (0..255) */
     char status[64];    /* transient status line */
     int  status_timer;  /* frames the status line remains visible */
+    char search_query[64]; /* current search text (empty until a keyboard exists) */
 } AppState;
 
 extern AppState g_app;
+
+/* Directory the EBOOT was launched from (ends with a separator). */
+extern char g_base_dir[256];
 
 /* Set the transient status line (printf-style). */
 void state_set_status(const char *fmt, ...);

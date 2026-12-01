@@ -3,6 +3,8 @@ TARGET = PSPSTORE
 OBJS = src/main.o \
        src/core/app.o \
        src/core/state.o \
+       src/catalogue/catalogue.o \
+       src/catalogue/catalogue_storage.o \
        src/graphics/graphics.o \
        src/graphics/primitives.o \
        src/graphics/text.o \

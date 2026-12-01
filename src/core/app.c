@@ -4,8 +4,13 @@
  * Owns start-up order, the main loop and clean shutdown. The loop is the only
  * place that sequences input -> navigation -> render -> swap.
  */
+#include <stdio.h>
+#include <string.h>
+
 #include <pspkernel.h>
 
+#include "catalogue/catalogue.h"
+#include "catalogue/catalogue_storage.h"
 #include "core/app.h"
 #include "core/config.h"
 #include "core/state.h"
@@ -44,9 +49,33 @@ static void setup_callbacks(void)
         sceKernelStartThread(thid, 0, NULL);
 }
 
-int app_run(void)
+/* Derive the launch directory (ends with a separator) from argv[0]. */
+static void derive_base_dir(const char *argv0)
+{
+    const char *slash;
+
+    if (!argv0 || argv0[0] == 0)
+        return;
+
+    slash = strrchr(argv0, '/');
+    if (!slash)
+        return;
+
+    {
+        size_t len = (size_t)(slash - argv0) + 1;   /* include the '/' */
+        if (len >= sizeof g_base_dir)
+            len = sizeof g_base_dir - 1;
+        memcpy(g_base_dir, argv0, len);
+        g_base_dir[len] = 0;
+    }
+}
+
+int app_run(int argc, char **argv)
 {
     g_app.running = 1;
+
+    if (argc > 0)
+        derive_base_dir(argv[0]);
 
     input_init();
 
@@ -54,6 +83,10 @@ int app_run(void)
         return 1;
 
     text_init();
+
+    catalogue_init();
+    catalogue_load(g_base_dir);
+
     navigation_init();
     setup_callbacks();
 
@@ -70,6 +103,7 @@ int app_run(void)
         graphics_end();
     }
 
+    catalogue_shutdown();
     graphics_term();
     sceKernelExitGame();
     return 0;

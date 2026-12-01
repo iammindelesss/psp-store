@@ -8,6 +8,9 @@
 
 AppState g_app;
 
+/* Directory the EBOOT was launched from; updated from argv[0] at start-up. */
+char g_base_dir[256] = "ms0:/PSP/GAME/PSPSTORE/";
+
 void state_set_status(const char *fmt, ...)
 {
     va_list ap;
