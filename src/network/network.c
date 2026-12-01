@@ -130,7 +130,11 @@ static void load_net_config(void)
             *nl = 0;
         if (strncmp(line, "source=", 7) == 0) {
             if (line[7] != 0) {
-                snprintf(g_net.source, sizeof g_net.source, "%s", line + 7);
+                size_t n = strlen(line + 7);
+                if (n >= sizeof g_net.source)
+                    n = sizeof g_net.source - 1;
+                memcpy(g_net.source, line + 7, n);
+                g_net.source[n] = 0;
             }
         } else if (strncmp(line, "last_refresh=", 13) == 0) {
             unsigned int v = (unsigned int)strtoul(line + 13, (char **)0, 10);
