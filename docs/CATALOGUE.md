@@ -157,16 +157,22 @@ an `http(s)` download URL are accepted; nothing commercial is included.
 
 ### Refresh behaviour and offline-first guarantees
 
-* The response is streamed and parsed line by line (512-byte line buffer); the
-  full catalogue is never held in RAM.
-* Every record is validated and deduplicated by the existing
-  `catalogue_import_entry`; malformed records are counted and skipped.
-* A non-2xx response or a transport error aborts before/without clearing the
-  catalogue: the existing `catalogue.cst` is preserved and remains usable.
-* The source URL and last-refresh time are persisted in `net.cfg` next to the
-  EBOOT.
-* The application launches and browses/searches fully offline; a failed refresh
-  never prevents start-up or corrupts cached data.
+The refresh is **two-phase and atomic** so an interrupted download can never
+commit an incomplete catalogue:
+
+1. **Download (worker thread):** the response is streamed to a temporary file
+   (`catalogue.refresh`) in bounded 1 KiB chunks; the full body is never held in
+   RAM. Any transport error, non-2xx status, timeout or cancellation deletes the
+   temporary file and leaves the existing catalogue untouched.
+2. **Import (UI thread):** only after a complete download are records read from
+   the temporary file in bounded batches (16 per frame) and fed through the
+   existing `catalogue_import_entry` (validate + stable-id dedupe + PSPCAT2
+   persistence). The temporary file is then removed.
+
+No second permanent database is created; memory stays bounded for large
+catalogues. The source URL and last-refresh time are persisted in `net.cfg`
+next to the EBOOT. The application launches and browses/searches fully offline;
+a failed refresh never prevents start-up or corrupts cached data.
 
 ### UI
 
@@ -182,6 +188,8 @@ Start returns to the Library. D-pad Left/Right never switch tabs.
 * TLS reachability from real PSP hardware (the device's default certificate
   store and the server's TLS version) cannot be verified without a device; CI
   only proves compilation and packaging.
-* The worker thread imports records directly; on the single-core PSP the shared
-  page cache is only briefly inconsistent during a refresh (append-only records,
-  short critical sections), which is not visually disruptive.
+* The worker thread never touches the catalogue or `g_net`. It publishes
+  progress/results through a seqlock-protected message; the UI thread is the sole
+  owner of `g_net` and the catalogue (it applies messages and pumps the import),
+  so the UI never reads partially updated state. Shutdown cancels the worker and
+  waits for it to exit gracefully before tearing the stack down.

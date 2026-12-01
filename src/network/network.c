@@ -1,9 +1,17 @@
 /*
  * PSP Store - networking subsystem implementation.
  *
+ * Threading model
+ * ---------------
  * A single reusable worker thread performs the slow operations (Wi-Fi
- * association and catalogue refresh). The main/render thread only starts jobs
- * and reads the g_net snapshot, so the UI never blocks on the network.
+ * association and the catalogue *download*). The worker never touches the
+ * catalogue or g_net. It publishes its progress/results into a private message
+ * protected by a seqlock (g_msg), which the UI thread consumes each frame.
+ *
+ * The UI thread owns g_net and the catalogue: it applies worker messages,
+ * pumps the staged import in bounded batches, and is therefore the only thread
+ * that ever reads or mutates catalogue state. The UI can never observe a
+ * half-updated catalogue or a torn status message.
  *
  * Verified PSPSDK entry points:
  *   sceUtilityLoadModule / sceUtilityUnloadModule   (psputility_modules.h)
@@ -21,6 +29,7 @@
  *   sceRtcGetCurrentClock / sceRtcGetTime_t          (psprtc.h)
  */
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,12 +54,15 @@
 #include "network/catalogue_sync.h"
 
 #define NET_CONFIG_FILE   "net.cfg"
+#define NET_REFRESH_TMP   "catalogue.refresh"
 #define DEFAULT_SOURCE    "https://pspdev.github.io/homebrew/pkgi.txt"
 
 #define CONNECT_POLLS     600   /* 600 * 50ms = 30s association timeout */
 #define CONNECT_POLL_US   (50 * 1000)
 #define WORKER_STACK      0x4000
 #define WORKER_PRIO       0x11
+#define IMPORT_BATCH      16    /* records imported per frame (UI thread) */
+#define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
 
 /* Which subsystems were successfully initialised (for clean shutdown). */
 static unsigned int g_initmask;
@@ -66,12 +78,56 @@ static int  g_inited;
 static int  g_worker_thid = -1;
 static volatile int g_worker_run;
 static volatile int g_worker_busy;
+static volatile int g_worker_done;
 static volatile int g_job;       /* 0 none, 1 connect, 2 refresh */
 static volatile int g_cancel;
 
+/* Worker -> UI message, protected by a seqlock (even seq = stable). */
+typedef struct {
+    volatile uint32_t seq;
+    NetState state;
+    NetError error;
+    char   status[96];
+    int    stage_ready;          /* a complete download is waiting */
+    char   stage_path[300];
+    int    stage_lines;
+    int    stage_status;
+    int    stage_id;
+} WorkerMsg;
+static WorkerMsg g_msg;
+
+/* UI-thread-only staging/import state. */
+static int  g_stage_ready;
+static char g_stage_path[300];
+static int  g_stage_lines;
+static int  g_stage_status;
+static int  g_importing;
+static int  g_stage_counter;
+static int  g_last_stage_id;
+static uint32_t g_last_applied_seq;
+static SyncStats g_cur_stats;
+
 NetStatus g_net;
 
-/* ---- helpers ---- */
+/* ---- seqlock message helpers ---- */
+static void msg_begin(void) { g_msg.seq++; }   /* odd = writer active */
+static void msg_end(void)   { g_msg.seq++; }   /* even = stable */
+
+/* Copy a stable message into out. Returns 1 on success, 0 if the writer was
+   active or wrote during the read (caller should retry next frame). */
+static int msg_take(WorkerMsg *out)
+{
+    uint32_t s1 = g_msg.seq;
+    uint32_t s2;
+
+    if (s1 & 1u)
+        return 0;
+    *out = g_msg;
+    s2 = g_msg.seq;
+    return (s1 == s2) ? 1 : 0;
+}
+
+/* ---- helpers (UI thread) ---- */
 static void set_status(const char *fmt, ...)
 {
     va_list ap;
@@ -162,101 +218,106 @@ static void save_net_config(void)
     fclose(f);
 }
 
-/* ---- worker thread ---- */
+/* ---- worker thread (publishes to g_msg only) ---- */
 static void do_connect(void)
 {
     int state = 0;
     int i;
 
-    g_net.error = NET_ERR_NONE;
-
     if (sceWlanGetSwitchState() == 0) {
-        g_net.wlan_switch_on = 0;
-        g_net.ip_address_valid = 0;
-        g_net.state = NET_STATE_DISCONNECTED;
-        g_net.error = NET_ERR_SWITCH_OFF;
-        set_status("Wi-Fi switch is off");
+        msg_begin();
+        g_msg.state = NET_STATE_DISCONNECTED;
+        g_msg.error = NET_ERR_SWITCH_OFF;
+        snprintf(g_msg.status, sizeof g_msg.status, "Wi-Fi switch is off");
+        msg_end();
         return;
     }
-    g_net.wlan_switch_on = 1;
 
-    g_net.state = NET_STATE_CONNECTING;
-    set_status("Connecting to Wi-Fi...");
+    msg_begin();
+    g_msg.state = NET_STATE_CONNECTING;
+    g_msg.error = NET_ERR_NONE;
+    snprintf(g_msg.status, sizeof g_msg.status, "Connecting to Wi-Fi...");
+    msg_end();
 
-    /* Connect using the first profile saved on the device (index 0). */
+    /* Connect using the first saved profile (index 0). */
     if (sceNetApctlConnect(0) < 0) {
-        g_net.state = NET_STATE_DISCONNECTED;
-        g_net.error = NET_ERR_NO_PROFILE;
-        set_status("No saved Wi-Fi profile");
+        msg_begin();
+        g_msg.state = NET_STATE_DISCONNECTED;
+        g_msg.error = NET_ERR_NO_PROFILE;
+        snprintf(g_msg.status, sizeof g_msg.status, "No saved Wi-Fi profile");
+        msg_end();
         return;
     }
 
     for (i = 0; i < CONNECT_POLLS; i++) {
         if (g_cancel) {
-            g_net.state = NET_STATE_DISCONNECTED;
-            g_net.error = NET_ERR_CANCELLED;
-            set_status("Cancelled");
+            msg_begin();
+            g_msg.state = NET_STATE_DISCONNECTED;
+            g_msg.error = NET_ERR_CANCELLED;
+            snprintf(g_msg.status, sizeof g_msg.status, "Cancelled");
+            msg_end();
             return;
         }
         if (sceNetApctlGetState(&state) < 0)
             break;
         if (state == PSP_NET_APCTL_STATE_GOT_IP) {
-            g_net.state = NET_STATE_CONNECTED;
-            g_net.ip_address_valid = 1;
-            g_net.error = NET_ERR_NONE;
-            set_status("Connected");
+            msg_begin();
+            g_msg.state = NET_STATE_CONNECTED;
+            g_msg.error = NET_ERR_NONE;
+            snprintf(g_msg.status, sizeof g_msg.status, "Connected");
+            msg_end();
             return;
         }
         sceKernelDelayThread(CONNECT_POLL_US);
     }
 
-    g_net.state = NET_STATE_DISCONNECTED;
-    g_net.ip_address_valid = 0;
-    g_net.error = NET_ERR_CONNECT_TIMEOUT;
-    set_status("Connection timed out");
+    msg_begin();
+    g_msg.state = NET_STATE_DISCONNECTED;
+    g_msg.error = NET_ERR_CONNECT_TIMEOUT;
+    snprintf(g_msg.status, sizeof g_msg.status, "Connection timed out");
+    msg_end();
 }
 
 static void do_refresh(void)
 {
-    SyncStats st;
+    char tmp[300];
+    int lines = 0;
+    int status = 0;
     int r;
 
-    g_net.error = NET_ERR_NONE;
+    msg_begin();
+    g_msg.state = NET_STATE_REFRESHING;
+    g_msg.error = NET_ERR_NONE;
+    g_msg.stage_ready = 0;
+    snprintf(g_msg.status, sizeof g_msg.status, "Refreshing catalogue...");
+    msg_end();
 
-    if (g_net.state != NET_STATE_CONNECTED || !g_net.ip_address_valid) {
-        do_connect();
-        if (g_net.state != NET_STATE_CONNECTED) {
-            g_net.state = NET_STATE_REFRESH_FAILED;
-            set_status("Refresh failed: not connected");
-            return;
-        }
+    snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
+    r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status);
+
+    if (r != 0) {
+        /* Download failed: the temporary file is already removed and the
+           existing catalogue is untouched. */
+        msg_begin();
+        g_msg.state = NET_STATE_REFRESH_FAILED;
+        g_msg.error = (NetError)(-r);
+        g_msg.stage_ready = 0;
+        snprintf(g_msg.status, sizeof g_msg.status, "Refresh failed (err %d)", -r);
+        msg_end();
+        return;
     }
 
-    g_net.state = NET_STATE_REFRESHING;
-    set_status("Refreshing catalogue...");
-
-    memset(&st, 0, sizeof st);
-    r = catalogue_sync_refresh(g_net.source, &st, &g_cancel);
-
-    g_net.entries_retrieved = st.retrieved;
-    g_net.entries_added      = st.added;
-    g_net.entries_updated    = st.updated;
-    g_net.entries_rejected   = st.rejected;
-
-    if (r == 0) {
-        g_net.state = NET_STATE_REFRESH_COMPLETE;
-        g_net.error = NET_ERR_NONE;
-        g_net.last_refresh_time = now_seconds();
-        g_net.last_refresh_valid = 1;
-        g_net.catalogue_count = catalogue_count();
-        save_net_config();
-        set_status("Refresh complete: +%d, %d dup, %d bad",
-                   st.added, st.updated, st.rejected);
-    } else {
-        g_net.state = NET_STATE_REFRESH_FAILED;
-        g_net.error = (NetError)(-r);
-        set_status("Refresh failed (err %d)", -r);
-    }
+    /* Complete download staged; the UI thread will import it. */
+    msg_begin();
+    g_msg.state = NET_STATE_REFRESHING;
+    g_msg.error = NET_ERR_NONE;
+    g_msg.stage_ready = 1;
+    g_msg.stage_id = ++g_stage_counter;
+    snprintf(g_msg.stage_path, sizeof g_msg.stage_path, "%s", tmp);
+    g_msg.stage_lines = lines;
+    g_msg.stage_status = status;
+    snprintf(g_msg.status, sizeof g_msg.status, "Catalogue downloaded, importing...");
+    msg_end();
 }
 
 static int worker_thread(SceSize args, void *argp)
@@ -268,7 +329,6 @@ static int worker_thread(SceSize args, void *argp)
         int job = g_job;
         if (job) {
             g_job = 0;
-            g_cancel = 0;
             g_worker_busy = 1;
             if (job == 1)
                 do_connect();
@@ -279,7 +339,59 @@ static int worker_thread(SceSize args, void *argp)
             sceKernelDelayThread(50 * 1000);   /* idle poll, 50ms */
         }
     }
+    g_worker_done = 1;
     return 0;
+}
+
+/* ---- UI-thread import pump ---- */
+static void pump_import(void)
+{
+    int done = 0;
+    int r;
+
+    if (g_stage_ready && !g_importing) {
+        g_importing = 1;
+        memset(&g_cur_stats, 0, sizeof g_cur_stats);
+        g_cur_stats.http_status = g_stage_status;
+        g_net.state = NET_STATE_REFRESHING;
+        set_status("Importing catalogue...");
+    }
+    if (!g_importing)
+        return;
+
+    r = catalogue_sync_import(g_stage_path, IMPORT_BATCH, &g_cur_stats,
+                              &done, &g_cancel);
+    if (r != 0) {
+        catalogue_sync_close();
+        catalogue_sync_remove(g_stage_path);
+        g_importing = 0;
+        g_stage_ready = 0;
+        g_net.state = NET_STATE_REFRESH_FAILED;
+        g_net.error = (NetError)(-r);
+        set_status("Import failed (err %d)", -r);
+        return;
+    }
+
+    /* Publish live counters. */
+    g_net.entries_retrieved = g_cur_stats.retrieved;
+    g_net.entries_added     = g_cur_stats.added;
+    g_net.entries_updated   = g_cur_stats.updated;
+    g_net.entries_rejected  = g_cur_stats.rejected;
+
+    if (done) {
+        catalogue_sync_remove(g_stage_path);
+        g_importing = 0;
+        g_stage_ready = 0;
+        g_net.state = NET_STATE_REFRESH_COMPLETE;
+        g_net.error = NET_ERR_NONE;
+        g_net.last_refresh_time = now_seconds();
+        g_net.last_refresh_valid = 1;
+        g_net.catalogue_count = catalogue_count();
+        save_net_config();
+        set_status("Refresh complete: +%d, %d dup, %d bad",
+                   g_cur_stats.added, g_cur_stats.updated,
+                   g_cur_stats.rejected);
+    }
 }
 
 /* ---- public API ---- */
@@ -293,12 +405,19 @@ void network_init(void)
     int ok = 1;
 
     memset(&g_net, 0, sizeof g_net);
+    memset(&g_msg, 0, sizeof g_msg);
     g_initmask = 0;
     g_inited = 0;
     g_worker_thid = -1;
     g_job = 0;
     g_cancel = 0;
     g_worker_busy = 0;
+    g_worker_done = 0;
+    g_stage_ready = 0;
+    g_importing = 0;
+    g_stage_counter = 0;
+    g_last_stage_id = 0;
+    g_last_applied_seq = 0;
 
     g_net.state = NET_STATE_DISCONNECTED;
     g_net.error = NET_ERR_NONE;
@@ -382,25 +501,41 @@ void network_shutdown(void)
     if (!g_inited)
         return;
 
-    /* Ask the worker to stop and wait briefly for it to notice. */
+    /* Signal cancellation and stop the worker loop. */
     g_cancel = 1;
     g_worker_run = 0;
+
+    /* Abort any in-progress UI-thread import and discard the staged file. */
+    catalogue_sync_close();
+    if (g_stage_path[0]) {
+        catalogue_sync_remove(g_stage_path);
+        g_stage_path[0] = 0;
+    }
+    g_importing = 0;
+    g_stage_ready = 0;
+
+    /* Wait for the worker to finish its current operation gracefully. It
+       observes g_cancel inside the connect loop and the HTTP read loop, so it
+       exits without being force-terminated while a request is active. */
     if (g_worker_thid >= 0) {
-        tries = 80;   /* up to ~4s */
-        while (tries-- > 0 && g_worker_busy)
+        tries = SHUTDOWN_TRIES;
+        while (tries-- > 0 && !g_worker_done)
             sceKernelDelayThread(50 * 1000);
-        sceKernelTerminateThread(g_worker_thid);
+        if (!g_worker_done)
+            sceKernelTerminateThread(g_worker_thid);   /* last resort only */
         sceKernelDeleteThread(g_worker_thid);
         g_worker_thid = -1;
     }
+    catalogue_sync_close();
 
-    if (g_initmask & INIT_HTTPS)   sceHttpsEnd();
-    if (g_initmask & INIT_SSL)     sceSslEnd();
-    if (g_initmask & INIT_HTTP)    sceHttpEnd();
+    /* Tear the stack down in reverse order, only what was initialised. */
+    if (g_initmask & INIT_HTTPS)    sceHttpsEnd();
+    if (g_initmask & INIT_SSL)      sceSslEnd();
+    if (g_initmask & INIT_HTTP)     sceHttpEnd();
     if (g_initmask & INIT_RESOLVER) sceNetResolverTerm();
-    if (g_initmask & INIT_APCTL)   sceNetApctlTerm();
-    if (g_initmask & INIT_INET)    sceNetInetTerm();
-    if (g_initmask & INIT_NET)     sceNetTerm();
+    if (g_initmask & INIT_APCTL)    sceNetApctlTerm();
+    if (g_initmask & INIT_INET)     sceNetInetTerm();
+    if (g_initmask & INIT_NET)      sceNetTerm();
     g_initmask = 0;
 
     /* Unload modules in reverse order; ignore failures. */
@@ -416,11 +551,13 @@ void network_shutdown(void)
 
 void network_poll(void)
 {
+    WorkerMsg m;
     int sw;
 
     if (!g_inited)
         return;
 
+    /* Physical WLAN switch may change at any time. */
     sw = sceWlanGetSwitchState() ? 1 : 0;
     if (sw != g_net.wlan_switch_on) {
         g_net.wlan_switch_on = sw;
@@ -434,6 +571,24 @@ void network_poll(void)
             }
         }
     }
+
+    /* Consume a stable worker message (seqlock). */
+    if (msg_take(&m) && m.seq != g_last_applied_seq) {
+        g_last_applied_seq = m.seq;
+        g_net.state = m.state;
+        g_net.error = m.error;
+        snprintf(g_net.status, sizeof g_net.status, "%s", m.status);
+        if (m.stage_ready && m.stage_id != g_last_stage_id) {
+            g_last_stage_id = m.stage_id;
+            g_stage_ready = 1;
+            g_stage_lines = m.stage_lines;
+            g_stage_status = m.stage_status;
+            snprintf(g_stage_path, sizeof g_stage_path, "%s", m.stage_path);
+        }
+    }
+
+    /* Drive the staged import in bounded batches on this (UI) thread. */
+    pump_import();
 }
 
 void network_connect(void)
@@ -442,8 +597,9 @@ void network_connect(void)
         set_status("Network unavailable");
         return;
     }
-    if (g_job || g_worker_busy)
-        return;   /* already busy */
+    if (g_job || g_worker_busy || g_importing || g_stage_ready)
+        return;   /* busy */
+    g_cancel = 0;
     g_job = 1;
 }
 
@@ -453,7 +609,7 @@ void network_disconnect(void)
         set_status("Network unavailable");
         return;
     }
-    if (g_job || g_worker_busy) {
+    if (g_job || g_worker_busy || g_importing || g_stage_ready) {
         set_status("Busy");
         return;
     }
@@ -474,8 +630,9 @@ void network_refresh(void)
         set_status("Network unavailable");
         return;
     }
-    if (g_job || g_worker_busy)
-        return;   /* already busy */
+    if (g_job || g_worker_busy || g_importing || g_stage_ready)
+        return;   /* busy */
+    g_cancel = 0;
     g_job = 2;
 }
 

@@ -1,12 +1,12 @@
 /*
- * PSP Store - online catalogue synchronisation (PKGi CSV -> PSPCAT2).
+ * PSP Store - online catalogue synchronisation (two-phase, atomic commit).
  *
- * Parsing is incremental: the HTTP layer hands us bounded chunks which are
- * reassembled into single lines (max 512 bytes; over-long lines are discarded
- * to resynchronise on the next newline). Each complete line is split on commas
- * into exactly 8 fields, validated, mapped to a CatEntry and handed to the
- * existing catalogue_import_entry(), which performs stable-id dedupe and
- * persists through the PSPCAT2 store. No second database is introduced.
+ * Phase 1 (download) streams the PKGi CSV to a temporary file in bounded
+ * chunks and counts records; any failure deletes the temporary file, leaving
+ * the existing catalogue intact. Phase 2 (import) reads that file line by line
+ * on the UI thread in bounded batches and feeds each record through the
+ * existing catalogue_import_entry(), so validation, stable-id dedupe and
+ * PSPCAT2 persistence are unchanged and no second database is created.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -122,10 +122,10 @@ static void process_line(char *line, SyncStats *st)
     else
         snprintf(e.id, CAT_ID_LEN, "hb%08x", (unsigned int)fnv1a(fields[5]));
 
-    copy_field(e.title,       fields[2], CAT_TITLE_LEN);
-    copy_field(e.desc,        fields[3], CAT_DESC_LEN);
+    copy_field(e.title,        fields[2], CAT_TITLE_LEN);
+    copy_field(e.desc,         fields[3], CAT_DESC_LEN);
     copy_field(e.download_url, fields[5], CAT_URL_LEN);
-    copy_field(e.source,      "pspdev", CAT_SOURCE_LEN);
+    copy_field(e.source,       "pspdev", CAT_SOURCE_LEN);
     e.size = (unsigned int)strtoul(fields[6], (char **)0, 10);
 
     switch (type) {
@@ -158,64 +158,142 @@ static void process_line(char *line, SyncStats *st)
     }
 }
 
-/* ---- streaming line reassembler ---- */
-typedef struct {
-    char     line[SYNC_LINE_MAX];
-    int      len;
-    int      skip;        /* discard bytes until the next newline */
-    SyncStats *stats;
-} LineCtx;
-
-static int on_chunk(const unsigned char *data, int len, void *vctx)
+/* Read one logical line into buf (size n). Returns the length, or -1 at EOF.
+   Over-long lines are truncated and the remainder discarded up to the newline. */
+static int read_line(FILE *f, char *buf, int n)
 {
-    LineCtx *c = (LineCtx *)vctx;
-    int i;
+    int c;
+    int len = 0;
+    int skip = 0;
+    int got = 0;
 
-    for (i = 0; i < len; i++) {
-        unsigned char ch = data[i];
-
-        if (c->skip) {
-            if (ch == '\n')
-                c->skip = 0;
+    while ((c = fgetc(f)) != EOF) {
+        got = 1;
+        if (skip) {
+            if (c == '\n')
+                skip = 0;
             continue;
         }
-        if (ch == '\n') {
-            c->line[c->len] = 0;
-            process_line(c->line, c->stats);
-            c->len = 0;
-        } else if (c->len < (int)sizeof(c->line) - 1) {
-            c->line[c->len++] = (char)ch;
-        } else {
-            /* Over-long line: drop it and resynchronise on the newline. */
-            c->skip = 1;
-        }
+        if (c == '\n')
+            break;
+        if (len < n - 1)
+            buf[len++] = (char)c;
+        else
+            skip = 1;
+    }
+    if (!got)
+        return -1;
+    buf[len] = 0;
+    return len;
+}
+
+/* ---- phase 1: download to a temporary file ---- */
+typedef struct {
+    FILE *f;
+    int   lines;
+} DlCtx;
+
+static int on_write(const unsigned char *data, int len, void *vctx)
+{
+    DlCtx *c = (DlCtx *)vctx;
+    int i;
+
+    if (fwrite(data, 1, (size_t)len, c->f) != (size_t)len)
+        return -1;
+    for (i = 0; i < len; i++) {
+        if (data[i] == '\n')
+            c->lines++;
     }
     return 0;
 }
 
-int catalogue_sync_refresh(const char *url, SyncStats *out, volatile int *cancel)
+int catalogue_sync_download(const char *url, const char *temp_path,
+                            volatile int *cancel, int *retrieved_lines,
+                            int *http_status)
 {
-    LineCtx ctx;
+    FILE *f;
+    DlCtx c;
     int r;
 
-    if (!out)
+    if (retrieved_lines)
+        *retrieved_lines = 0;
+    if (http_status)
+        *http_status = 0;
+    if (!url || url[0] == 0 || !temp_path || temp_path[0] == 0)
         return -NET_ERR_HTTP;
-    memset(out, 0, sizeof *out);
-    if (!url || url[0] == 0)
+
+    f = fopen(temp_path, "wb");
+    if (!f)
         return -NET_ERR_HTTP;
 
-    memset(&ctx, 0, sizeof ctx);
-    ctx.stats = out;
+    c.f = f;
+    c.lines = 0;
+    r = http_get(url, on_write, &c, SYNC_TIMEOUT_S, cancel, http_status);
+    if (r != 0) {
+        fclose(f);
+        remove(temp_path);
+        return r;
+    }
+    if (fclose(f) != 0) {
+        remove(temp_path);
+        return -NET_ERR_HTTP;
+    }
+    if (retrieved_lines)
+        *retrieved_lines = c.lines;
+    return 0;
+}
 
-    r = http_get(url, on_chunk, &ctx, SYNC_TIMEOUT_S, cancel,
-                 &out->http_status);
-    if (r != 0)
-        return r;   /* catalogue untouched on transport/HTTP failure */
+/* ---- phase 2: import from the temporary file (UI thread only) ---- */
+static FILE *g_imp;
 
-    /* Process a final line that arrived without a trailing newline. */
-    if (!ctx.skip && ctx.len > 0) {
-        ctx.line[ctx.len] = 0;
-        process_line(ctx.line, out);
+void catalogue_sync_close(void)
+{
+    if (g_imp) {
+        fclose(g_imp);
+        g_imp = NULL;
+    }
+}
+
+void catalogue_sync_remove(const char *temp_path)
+{
+    if (temp_path && temp_path[0])
+        remove(temp_path);
+}
+
+int catalogue_sync_import(const char *temp_path, int max_lines,
+                          SyncStats *st, int *done, volatile int *cancel)
+{
+    char line[SYNC_LINE_MAX];
+    int used = 0;
+
+    if (done)
+        *done = 0;
+    if (!st || max_lines <= 0)
+        return -NET_ERR_HTTP;
+
+    if (!g_imp) {
+        if (!temp_path || temp_path[0] == 0)
+            return -NET_ERR_HTTP;
+        g_imp = fopen(temp_path, "r");
+        if (!g_imp)
+            return -NET_ERR_HTTP;
+    }
+
+    while (used < max_lines) {
+        int len;
+
+        if (cancel && *cancel)
+            return -NET_ERR_CANCELLED;
+
+        len = read_line(g_imp, line, (int)sizeof line);
+        if (len < 0) {
+            catalogue_sync_close();
+            if (done)
+                *done = 1;
+            return 0;
+        }
+        process_line(line, st);
+        used++;
     }
     return 0;
 }
