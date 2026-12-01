@@ -13,7 +13,7 @@
 #include "graphics/text.h"
 #include "input/controller.h"
 #include "ui/navigation.h"
-#include "ui/screens/home_screen.h"
+#include "ui/screen.h"
 
 static int exit_cb(int a1, int a2, void *common)
 {
@@ -66,7 +66,7 @@ int app_run(void)
             g_app.status_timer--;
 
         graphics_begin(COL_BG_BOTTOM);
-        home_screen_draw();
+        screen_draw(nav_current(), nav_selection(), nav_tab());
         graphics_end();
     }
 

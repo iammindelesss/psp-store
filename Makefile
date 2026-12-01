@@ -9,7 +9,7 @@ OBJS = src/main.o \
        src/input/controller.o \
        src/ui/navigation.o \
        src/ui/components.o \
-       src/ui/screens/home_screen.o
+       src/ui/screens/screen.o
 
 CFLAGS = -O2 -G0 -Wall
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti

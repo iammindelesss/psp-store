@@ -4,18 +4,24 @@
 #ifndef PSPSTORE_STATE_H
 #define PSPSTORE_STATE_H
 
+/* Top-level navigation tabs, in display order. */
 typedef enum {
-    TAB_HOME = 0,
-    TAB_GAMES,
+    TAB_LIBRARY = 0,
+    TAB_SEARCH,
+    TAB_DOWNLOADS,
+    TAB_CATEGORIES,
+    TAB_FAVOURITES,
     TAB_APPS,
+    TAB_MEDIA,
     TAB_SETTINGS,
     TAB_COUNT
 } TabId;
 
 typedef struct {
     int  running;       /* main loop flag, cleared by the exit callback */
-    int  tab;           /* selected top navigation tab (TabId) */
-    int  sel;           /* selected content tile index */
+    int  tab;           /* active top-level tab (TabId), drives the nav bar */
+    int  sel;           /* selected item index within the current screen */
+    int  param;         /* generic screen parameter (e.g. chosen category) */
     int  pulse;         /* free-running animation phase (0..255) */
     char status[64];    /* transient status line */
     int  status_timer;  /* frames the status line remains visible */

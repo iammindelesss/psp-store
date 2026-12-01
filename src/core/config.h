@@ -9,7 +9,7 @@
 #define PSPSTORE_CONFIG_H
 
 #define APP_NAME    "PSP STORE"
-#define APP_VERSION "0.2 (Milestone 1)"
+#define APP_VERSION "0.3 (Milestone 2)"
 
 /* Display geometry */
 #define SCR_WIDTH   480
@@ -19,15 +19,14 @@
 #define FRAME_SIZE  (BUF_WIDTH * SCR_HEIGHT * PIXEL_SIZE)
 
 /* Layout */
-#define NAV_HEIGHT    34
+#define NAV_HEIGHT    44   /* two rows of tab cells */
 #define HINTS_HEIGHT  22
-#define NUM_TILES     4
 
 /* 0xAABBGGRR colour helper (opaque) */
 #define RGB(r, g, b) \
     ((unsigned int)(0xFF000000u | ((unsigned int)(b) << 16) | ((unsigned int)(g) << 8) | (unsigned int)(r)))
 
-/* Charcoal / silver / restrained-blue theme */
+/* Charcoal / silver / restrained-blue theme (unchanged from Milestone 1) */
 #define COL_BG_TOP      RGB(22, 24, 30)
 #define COL_BG_BOTTOM   RGB(9, 10, 14)
 #define COL_NAV         RGB(7, 8, 11)

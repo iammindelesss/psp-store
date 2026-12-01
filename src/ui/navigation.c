@@ -1,9 +1,9 @@
 /*
- * PSP Store - UI navigation implementation (Milestone 1).
+ * PSP Store - UI navigation implementation.
  *
- * L/R switch top-level tabs, the D-pad (with auto-repeat) moves the content
- * selection, Cross gives honest feedback about the current selection, and
- * Circle/Start/Triangle/Square are reserved for later milestones.
+ * The screen stack lives here. The top-level tab (g_app.tab) is always the
+ * root of the stack, so the navigation bar keeps highlighting the owning tab
+ * even while a detail screen is open.
  */
 #include <pspctrl.h>
 
@@ -11,44 +11,114 @@
 #include "core/state.h"
 #include "input/controller.h"
 #include "ui/navigation.h"
+#include "ui/screen.h"
+
+#define STACK_MAX 32
+
+static ScreenId g_stack[STACK_MAX];
+static int g_depth;
+
+/* Root screen for each top-level tab. */
+static ScreenId root_screen_for_tab(int tab)
+{
+    switch (tab) {
+    case TAB_LIBRARY:    return SCR_LIBRARY;
+    case TAB_SEARCH:     return SCR_SEARCH;
+    case TAB_DOWNLOADS:  return SCR_DOWNLOADS;
+    case TAB_CATEGORIES: return SCR_CATEGORIES;
+    case TAB_FAVOURITES: return SCR_FAVOURITES;
+    case TAB_APPS:       return SCR_APPS;
+    case TAB_MEDIA:      return SCR_MEDIA;
+    case TAB_SETTINGS:   return SCR_SETTINGS;
+    default:             return SCR_LIBRARY;
+    }
+}
+
+void nav_push(ScreenId id)
+{
+    if (g_depth < STACK_MAX)
+        g_stack[g_depth++] = id;
+    g_app.sel = 0;
+}
+
+void nav_pop(void)
+{
+    if (g_depth > 1) {
+        g_depth--;
+        g_app.sel = 0;
+    }
+}
+
+void nav_set_tab(int tab)
+{
+    g_app.tab = tab;
+    g_depth = 0;
+    g_stack[g_depth++] = root_screen_for_tab(tab);
+    g_app.sel = 0;
+}
+
+void nav_home(void)
+{
+    nav_set_tab(TAB_LIBRARY);
+}
+
+ScreenId nav_current(void)
+{
+    return g_stack[g_depth - 1];
+}
+
+int nav_selection(void)
+{
+    return g_app.sel;
+}
+
+int nav_tab(void)
+{
+    return g_app.tab;
+}
 
 void navigation_init(void)
 {
-    g_app.tab = TAB_HOME;
+    g_app.tab = TAB_LIBRARY;
     g_app.sel = 0;
+    g_app.param = 0;
     g_app.pulse = 0;
     g_app.status[0] = 0;
     g_app.status_timer = 0;
+    g_depth = 0;
+    nav_set_tab(TAB_LIBRARY);
 }
 
 void navigation_update(void)
 {
     unsigned int p = g_input.pressed;
     unsigned int move = g_input.pressed | g_input.repeat;
+    int count;
 
-    /* Tab switching. */
-    if (p & PSP_CTRL_RTRIGGER) {
-        g_app.tab = (g_app.tab + 1) % TAB_COUNT;
-        g_app.sel = 0;
+    /* Left/Right (and L/R) switch top-level tabs. */
+    if (p & PSP_CTRL_RIGHT)    nav_set_tab((g_app.tab + 1) % TAB_COUNT);
+    if (p & PSP_CTRL_LEFT)     nav_set_tab((g_app.tab + TAB_COUNT - 1) % TAB_COUNT);
+    if (p & PSP_CTRL_RTRIGGER) nav_set_tab((g_app.tab + 1) % TAB_COUNT);
+    if (p & PSP_CTRL_LTRIGGER) nav_set_tab((g_app.tab + TAB_COUNT - 1) % TAB_COUNT);
+
+    /* Start returns to the Library home screen. */
+    if (p & PSP_CTRL_START)
+        nav_home();
+
+    /* Up/Down move the selection within the current screen. */
+    count = screen_item_count(nav_current());
+    if (count > 0) {
+        if (move & PSP_CTRL_DOWN)
+            g_app.sel = (g_app.sel + 1) % count;
+        if (move & PSP_CTRL_UP)
+            g_app.sel = (g_app.sel + count - 1) % count;
     }
-    if (p & PSP_CTRL_LTRIGGER) {
-        g_app.tab = (g_app.tab + TAB_COUNT - 1) % TAB_COUNT;
-        g_app.sel = 0;
-    }
 
-    /* Content selection (single row of tiles, wraps). */
-    if (move & PSP_CTRL_RIGHT)
-        g_app.sel = (g_app.sel + 1) % NUM_TILES;
-    if (move & PSP_CTRL_LEFT)
-        g_app.sel = (g_app.sel + NUM_TILES - 1) % NUM_TILES;
-    if (move & PSP_CTRL_DOWN)
-        g_app.sel = (g_app.sel + 1) % NUM_TILES;
-    if (move & PSP_CTRL_UP)
-        g_app.sel = (g_app.sel + NUM_TILES - 1) % NUM_TILES;
-
-    /* Cross: report the current selection (content arrives in a later milestone). */
+    /* Cross activates the selected item. */
     if (p & PSP_CTRL_CROSS)
-        state_set_status("Selected item %d", g_app.sel + 1);
+        screen_activate(nav_current(), g_app.sel);
 
-    /* Circle (back), Start, Triangle and Square are reserved for later use. */
+    /* Circle goes back. */
+    if (p & PSP_CTRL_CIRCLE)
+        nav_pop();
 }

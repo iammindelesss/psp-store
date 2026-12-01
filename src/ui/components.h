@@ -4,13 +4,26 @@
 #ifndef PSPSTORE_COMPONENTS_H
 #define PSPSTORE_COMPONENTS_H
 
-/* Top navigation bar with the given tab highlighted. */
+/* Two-row top navigation bar with the given tab highlighted. */
 void component_nav_bar(int selected_tab);
 
-/* Animated selection outline around a tile. */
+/* Content header (title + accent underline) below the nav bar. */
+void component_header(const char *title);
+
+/* Centred empty-state panel with a title, message and optional hint. */
+void component_empty_state(const char *title, const char *msg, const char *hint);
+
+/* Scrollable list of selectable rows with the given index highlighted. */
+void component_list(const char *const *items, int count, int sel, int pulse,
+                    int x, int y, int w, int row_h, int max_rows);
+
+/* Animated selection outline around a rectangle. */
 void component_selection_highlight(int x, int y, int w, int h, int pulse);
 
 /* Bottom hints bar with centred text. */
 void component_hints(const char *text);
+
+/* About screen content. */
+void component_about(void);
 
 #endif /* PSPSTORE_COMPONENTS_H */
