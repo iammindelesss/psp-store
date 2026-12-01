@@ -17,6 +17,7 @@
 #include "graphics/graphics.h"
 #include "graphics/text.h"
 #include "input/controller.h"
+#include "network/network.h"
 #include "ui/navigation.h"
 #include "ui/screen.h"
 
@@ -87,22 +88,39 @@ int app_run(int argc, char **argv)
     catalogue_init();
     catalogue_load(g_base_dir);
 
+    /* Networking is optional: a missing network never blocks start-up. The
+       catalogue is already available from disk for offline use. */
+    network_init();
+
     navigation_init();
     setup_callbacks();
 
-    while (g_app.running) {
-        input_poll();
-        navigation_update();
+    {
+        int last_count = catalogue_count();
 
-        g_app.pulse = (g_app.pulse + 1) & 255;
-        if (g_app.status_timer > 0)
-            g_app.status_timer--;
+        while (g_app.running) {
+            input_poll();
+            navigation_update();
+            network_poll();
 
-        graphics_begin(COL_BG_BOTTOM);
-        screen_draw(nav_current(), nav_selection(), nav_tab());
-        graphics_end();
+            /* A refresh performed by the worker adds entries; drop cached
+               search/filter results so the UI reflects the new catalogue. */
+            if (catalogue_count() != last_count) {
+                last_count = catalogue_count();
+                screen_invalidate();
+            }
+
+            g_app.pulse = (g_app.pulse + 1) & 255;
+            if (g_app.status_timer > 0)
+                g_app.status_timer--;
+
+            graphics_begin(COL_BG_BOTTOM);
+            screen_draw(nav_current(), nav_selection(), nav_tab());
+            graphics_end();
+        }
     }
 
+    network_shutdown();
     catalogue_save(g_base_dir);
     catalogue_shutdown();
     graphics_term();

@@ -205,10 +205,10 @@ void component_about(void)
     snprintf(buf, sizeof buf, "Version %s", APP_VERSION);
     text_draw(x + 18, y + 34, COL_TEXT, buf);
 
-    text_draw(x + 18, y + 58, COL_TEXT_DIM, "Milestone 3");
-    text_draw(x + 18, y + 70, COL_TEXT, "Catalogue Foundation");
+    text_draw(x + 18, y + 58, COL_TEXT_DIM, "Milestone 4");
+    text_draw(x + 18, y + 70, COL_TEXT, "Networking & Online Catalogue");
 
     text_draw(x + 18, y + 96, COL_TEXT_DIM, "A native homebrew store for the PSP.");
-    text_draw(x + 18, y + 108, COL_TEXT_DIM, "Disk-backed catalogue, import,");
-    text_draw(x + 18, y + 120, COL_TEXT_DIM, "search and media in later milestones.");
+    text_draw(x + 18, y + 108, COL_TEXT_DIM, "Disk-backed catalogue, Wi-Fi, online");
+    text_draw(x + 18, y + 120, COL_TEXT_DIM, "refresh and downloads in later milestones.");
 }

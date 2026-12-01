@@ -9,7 +9,7 @@
 #define PSPSTORE_CONFIG_H
 
 #define APP_NAME    "PSP STORE"
-#define APP_VERSION "0.4 (Milestone 3)"
+#define APP_VERSION "0.5 (Milestone 4)"
 
 /* Display geometry */
 #define SCR_WIDTH   480

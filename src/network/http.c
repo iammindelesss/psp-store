@@ -1,0 +1,132 @@
+/*
+ * PSP Store - minimal HTTP(S) GET client (PSPSDK sceHttp*).
+ *
+ * Verified entry points (psphttp.h):
+ *   sceHttpCreateTemplate / sceHttpDeleteTemplate
+ *   sceHttpCreateConnectionWithURL / sceHttpDeleteConnection
+ *   sceHttpCreateRequestWithURL   / sceHttpDeleteRequest
+ *   sceHttpSetConnectTimeOut / sceHttpSetSendTimeOut / sceHttpSetRecvTimeOut
+ *   sceHttpSetResolveTimeOut / sceHttpSetResolveRetry
+ *   sceHttpEnableRedirect
+ *   sceHttpSendRequest / sceHttpGetStatusCode / sceHttpReadData
+ */
+#include <string.h>
+
+#include <psphttp.h>
+
+#include "network/network.h"
+#include "network/http.h"
+
+/* Hard upper bound on a single response body (8 MiB). The catalogue is far
+   smaller than this; the cap keeps memory and time bounded even against a
+   misbehaving server. */
+#define HTTP_MAX_BYTES   (8u * 1024u * 1024u)
+#define HTTP_CHUNK       1024
+#define HTTP_DEFAULT_TIMEOUT 30
+
+int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
+             volatile int *cancel, int *http_status)
+{
+    int tmpl = -1, conn = -1, req = -1;
+    int status = 0;
+    int rc = 0;
+    unsigned int total = 0;
+    unsigned int timeout_us;
+    unsigned char buf[HTTP_CHUNK];
+
+    if (http_status)
+        *http_status = 0;
+    if (!url || url[0] == 0)
+        return -NET_ERR_HTTP;
+
+    if (timeout_s <= 0)
+        timeout_s = HTTP_DEFAULT_TIMEOUT;
+    timeout_us = (unsigned int)timeout_s * 1000000u;
+
+    tmpl = sceHttpCreateTemplate((char *)"PSP-Store/0.5", 1, 0);
+    if (tmpl < 0)
+        return -NET_ERR_HTTP;
+
+    /* Apply timeouts at the template level so they cover DNS + connect. */
+    sceHttpSetResolveTimeOut(tmpl, timeout_us);
+    sceHttpSetResolveRetry(tmpl, 1);
+    sceHttpSetConnectTimeOut(tmpl, timeout_us);
+    sceHttpSetSendTimeOut(tmpl, timeout_us);
+    sceHttpSetRecvTimeOut(tmpl, timeout_us);
+
+    /* Follow redirects (e.g. http -> https, or moved resources). */
+    sceHttpEnableRedirect(tmpl);
+
+    conn = sceHttpCreateConnectionWithURL(tmpl, url, 0);
+    if (conn < 0) {
+        rc = -NET_ERR_HTTP;
+        goto cleanup;
+    }
+    sceHttpSetConnectTimeOut(conn, timeout_us);
+    sceHttpSetSendTimeOut(conn, timeout_us);
+    sceHttpSetRecvTimeOut(conn, timeout_us);
+
+    req = sceHttpCreateRequestWithURL(conn, PSP_HTTP_METHOD_GET,
+                                      (char *)url, 0);
+    if (req < 0) {
+        rc = -NET_ERR_HTTP;
+        goto cleanup;
+    }
+
+    if (sceHttpSendRequest(req, NULL, 0) < 0) {
+        rc = -NET_ERR_HTTP;
+        goto cleanup;
+    }
+
+    if (sceHttpGetStatusCode(req, &status) < 0) {
+        rc = -NET_ERR_HTTP;
+        goto cleanup;
+    }
+    if (http_status)
+        *http_status = status;
+
+    /* Only a 2xx body is consumed; anything else preserves the catalogue. */
+    if (status < 200 || status >= 300) {
+        rc = -NET_ERR_BAD_RESPONSE;
+        goto cleanup;
+    }
+
+    for (;;) {
+        int n;
+
+        if (cancel && *cancel) {
+            rc = -NET_ERR_CANCELLED;
+            goto cleanup;
+        }
+
+        n = sceHttpReadData(req, buf, (unsigned int)sizeof buf);
+        if (n < 0) {
+            rc = -NET_ERR_HTTP;
+            goto cleanup;
+        }
+        if (n == 0)
+            break;   /* end of body */
+
+        total += (unsigned int)n;
+        if (total > HTTP_MAX_BYTES) {
+            rc = -NET_ERR_TOO_LARGE;
+            goto cleanup;
+        }
+
+        if (cb) {
+            if (cb(buf, n, ctx) != 0) {
+                rc = -NET_ERR_CANCELLED;
+                goto cleanup;
+            }
+        }
+    }
+
+cleanup:
+    if (req >= 0)
+        sceHttpDeleteRequest(req);
+    if (conn >= 0)
+        sceHttpDeleteConnection(conn);
+    if (tmpl >= 0)
+        sceHttpDeleteTemplate(tmpl);
+    return rc;
+}

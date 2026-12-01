@@ -17,6 +17,7 @@
 #include "graphics/primitives.h"
 #include "graphics/text.h"
 #include "input/keyboard.h"
+#include "network/network.h"
 #include "ui/components.h"
 #include "ui/navigation.h"
 #include "ui/screen.h"
@@ -29,9 +30,25 @@ static const char *const CATEGORIES[] = {
 };
 #define NUM_CATEGORIES ((int)(sizeof(CATEGORIES) / sizeof(CATEGORIES[0])))
 
-/* Real settings entries. */
-static const char *const SETTINGS_ITEMS[] = {
-    "About PSP Store", "Themes", "Import catalogue"
+/* Settings actions (selectable rows). The list is static text; live network
+   status is drawn in a separate panel above the list. */
+typedef enum {
+    SET_ACT_CONNECT = 0,
+    SET_ACT_DISCONNECT,
+    SET_ACT_REFRESH,
+    SET_ACT_IMPORT,
+    SET_ACT_ABOUT,
+    SET_ACT_THEMES,
+    SET_ACT_COUNT
+} SettingsAction;
+
+static const char *const SETTINGS_ITEMS[SET_ACT_COUNT] = {
+    "Connect to Wi-Fi",
+    "Disconnect",
+    "Refresh Catalogue",
+    "Import catalogue",
+    "About PSP Store",
+    "Themes"
 };
 #define NUM_SETTINGS ((int)(sizeof(SETTINGS_ITEMS) / sizeof(SETTINGS_ITEMS[0])))
 
@@ -124,12 +141,15 @@ static void do_import(void)
 
 static void act_settings(int sel)
 {
-    if (sel == 0)
-        nav_push(SCR_ABOUT);
-    else if (sel == 1)
-        nav_push(SCR_THEME);
-    else
-        do_import();
+    switch (sel) {
+    case SET_ACT_CONNECT:    network_connect();    break;
+    case SET_ACT_DISCONNECT: network_disconnect(); break;
+    case SET_ACT_REFRESH:    network_refresh();    break;
+    case SET_ACT_IMPORT:     do_import();          break;
+    case SET_ACT_ABOUT:      nav_push(SCR_ABOUT);  break;
+    case SET_ACT_THEMES:     nav_push(SCR_THEME);  break;
+    default:                                     break;
+    }
 }
 
 /* Open the native keyboard, submit the query, show matches. */
@@ -275,6 +295,60 @@ static void draw_entry(int index)
     }
 }
 
+/* ---- Settings: live network status panel ---- */
+static const char *net_error_name(NetError e)
+{
+    switch (e) {
+    case NET_ERR_NONE:           return "";
+    case NET_ERR_SWITCH_OFF:     return "Wi-Fi switch off";
+    case NET_ERR_NO_PROFILE:     return "no saved profile";
+    case NET_ERR_CONNECT_TIMEOUT:return "connection timed out";
+    case NET_ERR_INIT:           return "init failed";
+    case NET_ERR_HTTP:           return "network error";
+    case NET_ERR_BAD_RESPONSE:   return "bad response";
+    case NET_ERR_CANCELLED:      return "cancelled";
+    case NET_ERR_TOO_LARGE:      return "response too large";
+    default:                     return "error";
+    }
+}
+
+static void draw_net_status_panel(void)
+{
+    char line[128];
+    char when[32];
+    int x = 20;
+    int y = NAV_HEIGHT + 26;
+    int w = SCR_WIDTH - 40;
+    int h = 56;
+
+    prim_round_rect(x, y, w, h, 6, COL_PANEL);
+    prim_rect(x, y, 4, h, COL_ACCENT_DIM);
+
+    if (g_net.error != NET_ERR_NONE)
+        snprintf(line, sizeof line, "Network: %s - %s",
+                 network_state_name(g_net.state), net_error_name(g_net.error));
+    else
+        snprintf(line, sizeof line, "Network: %s",
+                 network_state_name(g_net.state));
+    text_draw(x + 12, y + 6, COL_TEXT, line);
+
+    snprintf(line, sizeof line, "Source: %s", g_net.source);
+    text_draw(x + 12, y + 18, COL_TEXT_DIM, line);
+
+    network_format_last_refresh(when, sizeof when);
+    snprintf(line, sizeof line, "Last refresh: %s", when);
+    text_draw(x + 12, y + 30, COL_TEXT_DIM, line);
+
+    if (g_net.last_refresh_valid || g_net.entries_retrieved > 0)
+        snprintf(line, sizeof line, "Catalogue: %d  (+%d / %d dup / %d bad)",
+                 catalogue_count(), g_net.entries_added,
+                 g_net.entries_updated, g_net.entries_rejected);
+    else
+        snprintf(line, sizeof line, "Catalogue: %d entries (cached)",
+                 catalogue_count());
+    text_draw(x + 12, y + 42, COL_ACCENT, line);
+}
+
 /* ---- Renderer ---- */
 void screen_draw(ScreenId id, int sel, int tab)
 {
@@ -285,14 +359,20 @@ void screen_draw(ScreenId id, int sel, int tab)
     case SCR_LIBRARY:
         component_header("Library");
         build_results(id);
-        if (g_res_count > 0)
+        if (g_res_count > 0) {
+            char info[64];
+            if (g_net.last_refresh_valid)
+                snprintf(info, sizeof info, "%d entries - refreshed", g_res_count);
+            else
+                snprintf(info, sizeof info, "%d entries - cached", g_res_count);
+            text_draw_right(SCR_WIDTH - 12, NAV_HEIGHT + 8, COL_TEXT_DIM, info);
             component_list_source(res_title, (void *)0, g_res_count, sel,
                                   g_app.pulse, 20, NAV_HEIGHT + 26,
                                   SCR_WIDTH - 40, 18, 8);
-        else
+        } else
             component_empty_state("No entries yet",
                                   "Your catalogue is empty.",
-                                  "Import a manifest from Settings");
+                                  "Refresh from Settings (needs Wi-Fi)");
         break;
 
     case SCR_SEARCH:
@@ -364,8 +444,9 @@ void screen_draw(ScreenId id, int sel, int tab)
 
     case SCR_SETTINGS:
         component_header("Settings");
+        draw_net_status_panel();
         component_list(SETTINGS_ITEMS, NUM_SETTINGS, sel, g_app.pulse,
-                       20, NAV_HEIGHT + 26, SCR_WIDTH - 40, 22, 6);
+                       20, NAV_HEIGHT + 86, SCR_WIDTH - 40, 18, 6);
         break;
 
     case SCR_THEME:

@@ -11,6 +11,9 @@ OBJS = src/main.o \
        src/graphics/text.o \
        src/input/controller.o \
        src/input/keyboard.o \
+       src/network/network.o \
+       src/network/http.o \
+       src/network/catalogue_sync.o \
        src/ui/navigation.o \
        src/ui/components.o \
        src/ui/screens/screen.o
@@ -19,7 +22,11 @@ CFLAGS = -O2 -G0 -Wall
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 
-LIBS = -lpspgu -lpspdisplay -lpspctrl -lpsputility
+LIBS = -lpspgu -lpspdisplay -lpspctrl -lpsputility \
+       -Wl,--start-group \
+       -lpsphttp -lpspssl -lpspnet -lpspnet_inet -lpspnet_apctl \
+       -lpspnet_resolver -lpspwlan -lpsprtc \
+       -Wl,--end-group
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSP STORE

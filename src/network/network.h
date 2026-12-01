@@ -1,0 +1,89 @@
+/*
+ * PSP Store - networking subsystem (public interface).
+ *
+ * A small, UI-independent networking core for the PSP:
+ *   - loads the PSP network modules and initialises the net/HTTP/SSL stacks;
+ *   - detects the physical WLAN switch;
+ *   - connects through the first Wi-Fi profile already saved on the device
+ *     (the user never types a password into PSP Store);
+ *   - runs connection and catalogue-refresh work on a single reusable worker
+ *     thread so the renderer is never blocked;
+ *   - exposes a snapshot of the current state for the UI to draw.
+ *
+ * All PSPSDK entry points used here were verified against the installed SDK
+ * headers (sceNet*, sceNetApctl*, sceNetResolver*, sceHttp*, sceSsl*,
+ * sceHttps*, sceWlan*, sceUtilityLoadModule, sceRtc*). Certificate
+ * verification is left at the SDK default (sceHttpsLoadDefaultCert); it is
+ * never disabled.
+ */
+#ifndef PSPSTORE_NETWORK_H
+#define PSPSTORE_NETWORK_H
+
+/* High-level activity state, reported to the UI. */
+typedef enum {
+    NET_STATE_DISCONNECTED = 0,  /* no Wi-Fi / not associated */
+    NET_STATE_CONNECTING,        /* associating / acquiring an IP */
+    NET_STATE_CONNECTED,         /* associated and got an IP */
+    NET_STATE_REFRESHING,        /* catalogue refresh in progress */
+    NET_STATE_REFRESH_COMPLETE,  /* last refresh finished successfully */
+    NET_STATE_REFRESH_FAILED     /* last refresh failed */
+} NetState;
+
+/* Error codes (0 = none). Returned as negative values by the lower layers. */
+typedef enum {
+    NET_ERR_NONE = 0,
+    NET_ERR_SWITCH_OFF,       /* physical WLAN switch is off */
+    NET_ERR_NO_PROFILE,       /* no saved Wi-Fi profile / connect refused */
+    NET_ERR_CONNECT_TIMEOUT,  /* did not reach GOT_IP in time */
+    NET_ERR_INIT,             /* module / library initialisation failed */
+    NET_ERR_HTTP,             /* HTTP transport error */
+    NET_ERR_BAD_RESPONSE,     /* non-2xx status or malformed response */
+    NET_ERR_CANCELLED,        /* operation cancelled */
+    NET_ERR_TOO_LARGE         /* response exceeded the bounded limit */
+} NetError;
+
+/* Snapshot of the networking state, safe for the UI to read. */
+typedef struct {
+    NetState     state;
+    NetError     error;
+    int          wlan_switch_on;      /* 1 if the physical switch is on */
+    int          ip_address_valid;    /* 1 once GOT_IP has been reached */
+    char         source[96];          /* catalogue source URL */
+    char         status[96];          /* human-readable status line */
+    int          last_refresh_valid;  /* 1 if last_refresh_time is set */
+    unsigned int last_refresh_time;   /* unix seconds (UTC) of last success */
+    int          entries_retrieved;   /* records parsed on last refresh */
+    int          entries_added;       /* new entries on last refresh */
+    int          entries_updated;     /* duplicates skipped on last refresh */
+    int          entries_rejected;    /* malformed / invalid on last refresh */
+    int          catalogue_count;     /* entries currently in the catalogue */
+} NetStatus;
+
+extern NetStatus g_net;
+
+/* Load modules, initialise the network stack and start the worker thread.
+   Safe to call even when no network is present: failure is reported through
+   g_net.error and never prevents the application from running. */
+void network_init(void);
+
+/* Stop the worker, tear the stack down and unload modules. */
+void network_shutdown(void);
+
+/* Cheap, non-blocking; call once per frame from the main loop. */
+void network_poll(void);
+
+/* User actions. These return immediately; the worker thread does the work. */
+void network_connect(void);     /* connect using saved profile 0 */
+void network_disconnect(void);  /* disconnect, if safely possible */
+void network_refresh(void);     /* refresh the catalogue (connects if needed) */
+
+/* Copy the current snapshot into out. */
+void network_get_status(NetStatus *out);
+
+/* Human-readable name for a state. */
+const char *network_state_name(NetState s);
+
+/* Format the last-refresh timestamp into buf ("Never" when unset). */
+void network_format_last_refresh(char *buf, int bufsz);
+
+#endif /* PSPSTORE_NETWORK_H */

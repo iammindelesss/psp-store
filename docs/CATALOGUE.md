@@ -1,8 +1,9 @@
-# PSP Store — Catalogue (Milestone 3)
+# PSP Store - Catalogue and Networking (Milestone 4)
 
-This document describes the catalogue data layer: its memory/pagination design,
-the on-disk cache format, the import manifest format, and how the future
-networking milestone will reuse the import API.
+This document describes the catalogue data layer (memory/pagination design, the
+on-disk cache format, the import manifest format) and the Milestone 4 networking
+subsystem that retrieves the real online homebrew catalogue and feeds it into
+the same import API.
 
 ## Memory and pagination design
 
@@ -13,10 +14,10 @@ bounded only by the Memory Stick.
 * **Canonical store:** a single file, `catalogue.cst`, on the Memory Stick
   (next to the EBOOT). It holds a header plus a fixed-size record per entry.
 * **In-RAM page cache:** `CAT_PAGE_SIZE` (32) entries, about 21 KB
-  (`32 × 664` bytes). `catalogue_get(index)` loads the page containing `index`
+  (`32 x 664` bytes). `catalogue_get(index)` loads the page containing `index`
   on demand and returns a pointer into that page.
 * **Predictable RAM:** the only large buffers are the page cache, a fixed
-  result-index buffer (`UI_MAX_RESULTS` = 1024 ints ≈ 4 KB in the UI), and the
+  result-index buffer (`UI_MAX_RESULTS` = 1024 ints = 4 KB in the UI), and the
   on-screen-keyboard text buffer. Total well under 40 KB.
 * **Browsing:** the Library iterates by global index, so D-pad Up/Down scroll
   forward and backward through the entire store, paging records in as needed.
@@ -85,7 +86,7 @@ artwork: hello.png
 
 Rules:
 
-* Each `@entry` … `@end` block is one record; fields may appear in any order.
+* Each `@entry` ... `@end` block is one record; fields may appear in any order.
 * Required: `id` and `title`. `type` is one of `game`, `app`/`application`,
   `emulator`, `utility`.
 * Unknown field names are ignored. A missing required field, an unknown type, or
@@ -95,20 +96,92 @@ Rules:
 * `download_url`, if present, must be `http://` or `https://`. This keeps the
   catalogue to legal homebrew and rejects commercial ISO sources.
 
-Import is user-facing via **Settings → Import catalogue**, which reads
+Import is user-facing via **Settings -> Import catalogue**, which reads
 `catalogue.manifest` from the application directory and reports
 `Imported N, D dup, B bad` in the status line. No records are ever invented;
 with no manifest the catalogue stays empty.
 
-## Reuse by the future networking milestone
+## Networking subsystem (Milestone 4)
 
-The import path is UI-independent and reusable:
+The networking code lives in `src/network/` and is UI-independent:
 
-* `catalogue_import_entry(const CatEntry *)` — validate + stable-id dedupe +
-  insert one record (returns 0 ok, 1 duplicate, -1 invalid).
-* `catalogue_import_manifest(path, &stats)` — parse a manifest file.
+* `network.c/.h` - module loading, stack init/shutdown, WLAN switch detection,
+  connect via the first saved Wi-Fi profile, a single reusable worker thread and
+  the shared `g_net` status snapshot.
+* `http.c/.h` - a bounded, cancellable HTTP(S) GET built on `sceHttp*`.
+* `catalogue_sync.c/.h` - incremental PKGi CSV parser that imports records
+  through `catalogue_import_entry`.
 
-When networking is added, the downloader can either write the fetched manifest
-to a file and call `catalogue_import_manifest`, or parse the remote metadata and
-call `catalogue_import_entry` per record. No networking is implemented in this
-milestone.
+### Verified PSPSDK APIs
+
+All entry points were checked against the SDK headers before use:
+
+* Modules: `sceUtilityLoadModule` / `sceUtilityUnloadModule`
+  (`psputility_modules.h`, `PSP_MODULE_NET_COMMON/INET/PARSEURI/PARSEHTTP/HTTP/SSL`).
+* Core: `sceNetInit` / `sceNetTerm` (`pspnet.h`),
+  `sceNetInetInit` / `sceNetInetTerm` (`pspnet_inet.h`).
+* Access point: `sceNetApctlInit` / `sceNetApctlTerm` / `sceNetApctlConnect` /
+  `sceNetApctlDisconnect` / `sceNetApctlGetState` (`pspnet_apctl.h`).
+* DNS: `sceNetResolverInit` / `sceNetResolverTerm` (`pspnet_resolver.h`).
+* HTTP: `sceHttpInit` / `sceHttpEnd` / `sceHttpCreateTemplate` /
+  `sceHttpCreateConnectionWithURL` / `sceHttpCreateRequestWithURL` /
+  `sceHttpSetConnectTimeOut` / `sceHttpSetSendTimeOut` / `sceHttpSetRecvTimeOut`
+  / `sceHttpSetResolveTimeOut` / `sceHttpSetResolveRetry` /
+  `sceHttpEnableRedirect` / `sceHttpSendRequest` / `sceHttpGetStatusCode` /
+  `sceHttpReadData` / `sceHttpDeleteRequest` / `sceHttpDeleteConnection` /
+  `sceHttpDeleteTemplate` (`psphttp.h`).
+* TLS: `sceSslInit` / `sceSslEnd` (`pspssl.h`), `sceHttpsInit` / `sceHttpsEnd` /
+  `sceHttpsLoadDefaultCert` (`psphttp.h`). Certificate verification is left at
+  the SDK default and is never disabled.
+* WLAN: `sceWlanGetSwitchState` (`pspwlan.h`).
+* Clock: `sceRtcGetCurrentClock` / `sceRtcGetTime_t` (`psprtc.h`).
+
+### Catalogue source
+
+The online source is the maintained PSP homebrew database published by the
+pspdev project:
+
+* Repository: `https://github.com/pspdev/homebrew` (Unlicense).
+* Machine-readable catalogue: `https://pspdev.github.io/homebrew/pkgi.txt`.
+
+`pkgi.txt` is the PKGi CSV text format, one record per line:
+
+```
+contentid,type,name,description,rap,url,size,checksum
+```
+
+`type` is one of: 0 unknown, 1 game, 2 dlc, 3 theme, 4 psx, 5 demo, 6 update,
+7 emulator, 8 application. For the homebrew database `contentid` is empty, so a
+stable id is derived from the download URL (FNV-1a, `hb%08x`). Only records with
+an `http(s)` download URL are accepted; nothing commercial is included.
+
+### Refresh behaviour and offline-first guarantees
+
+* The response is streamed and parsed line by line (512-byte line buffer); the
+  full catalogue is never held in RAM.
+* Every record is validated and deduplicated by the existing
+  `catalogue_import_entry`; malformed records are counted and skipped.
+* A non-2xx response or a transport error aborts before/without clearing the
+  catalogue: the existing `catalogue.cst` is preserved and remains usable.
+* The source URL and last-refresh time are persisted in `net.cfg` next to the
+  EBOOT.
+* The application launches and browses/searches fully offline; a failed refresh
+  never prevents start-up or corrupts cached data.
+
+### UI
+
+Settings shows a live network panel (state, error, source, last refresh, and
+added/duplicate/rejected counts) plus actions: Connect to Wi-Fi, Disconnect,
+Refresh Catalogue, Import catalogue, About, Themes. The Library header shows
+whether the entries are cached or freshly refreshed. The control scheme is
+unchanged: D-pad navigates, L/R switch tabs, Cross activates, Circle goes back,
+Start returns to the Library. D-pad Left/Right never switch tabs.
+
+### Limitations
+
+* TLS reachability from real PSP hardware (the device's default certificate
+  store and the server's TLS version) cannot be verified without a device; CI
+  only proves compilation and packaging.
+* The worker thread imports records directly; on the single-core PSP the shared
+  page cache is only briefly inconsistent during a refresh (append-only records,
+  short critical sections), which is not visually disruptive.
