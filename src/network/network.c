@@ -13,24 +13,32 @@
  * that ever reads or mutates catalogue state. The UI can never observe a
  * half-updated catalogue or a torn status message.
  *
- * Diagnostics: key lifecycle events are appended to "net.log" next to the
- * EBOOT so that thread-creation, WLAN-switch, saved-profile and APCTL failures
- * can be diagnosed on real hardware (where there is no console).
+ * Module loading uses the SDK's net-specific loader (sceUtilityLoadNetModule,
+ * the API the official infrastructure-WiFi sample uses) with a fallback to the
+ * generic sceUtilityLoadModule. Only NET_COMMON and NET_INET are required to
+ * load; the rest are optional. Only sceNetInit/sceNetInetInit/sceNetApctlInit
+ * are required to come up; resolver/HTTP/SSL/HTTPS failures are non-fatal so a
+ * Connect attempt can still run and report a precise APCTL result.
+ *
+ * Diagnostics: every failure appends the exact API name and PSP return code to
+ * "net.log" next to the EBOOT, and the on-screen status shows the failing
+ * API/code (there is no console on hardware).
  *
  * Verified PSPSDK entry points:
- *   sceUtilityLoadModule / sceUtilityUnloadModule   (psputility_modules.h)
- *   sceNetInit / sceNetTerm                          (pspnet.h)
- *   sceNetInetInit / sceNetInetTerm                  (pspnet_inet.h)
+ *   sceUtilityLoadNetModule / sceUtilityUnloadNetModule (psputility_netmodules.h)
+ *   sceUtilityLoadModule / sceUtilityUnloadModule       (psputility_modules.h)
+ *   sceNetInit / sceNetTerm                             (pspnet.h)
+ *   sceNetInetInit / sceNetInetTerm                     (pspnet_inet.h)
  *   sceNetApctlInit / sceNetApctlTerm
  *     / sceNetApctlConnect / sceNetApctlDisconnect
- *     / sceNetApctlGetState                          (pspnet_apctl.h)
- *   sceNetResolverInit / sceNetResolverTerm          (pspnet_resolver.h)
- *   sceHttpInit / sceHttpEnd                         (psphttp.h)
- *   sceSslInit / sceSslEnd                           (pspssl.h)
+ *     / sceNetApctlGetState                             (pspnet_apctl.h)
+ *   sceNetResolverInit / sceNetResolverTerm             (pspnet_resolver.h)
+ *   sceHttpInit / sceHttpEnd                            (psphttp.h)
+ *   sceSslInit / sceSslEnd                              (pspssl.h)
  *   sceHttpsInit / sceHttpsEnd
- *     / sceHttpsLoadDefaultCert                      (psphttp.h)
- *   sceWlanGetSwitchState                            (pspwlan.h)
- *   sceRtcGetCurrentClock / sceRtcGetTime_t          (psprtc.h)
+ *     / sceHttpsLoadDefaultCert                         (psphttp.h)
+ *   sceWlanGetSwitchState                               (pspwlan.h)
+ *   sceRtcGetCurrentClock / sceRtcGetTime_t             (psprtc.h)
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -50,6 +58,7 @@
 #include <psprtc.h>
 #include <psputility.h>
 #include <psputility_modules.h>
+#include <psputility_netmodules.h>
 
 #include "core/state.h"
 #include "catalogue/catalogue.h"
@@ -78,6 +87,9 @@ static unsigned int g_initmask;
 #define INIT_HTTP     0x10u
 #define INIT_SSL      0x20u
 #define INIT_HTTPS    0x40u
+
+/* Which net modules were loaded (bit per module index) for unload. */
+static unsigned int g_modmask;
 
 static int  g_inited;
 static int  g_worker_thid = -1;
@@ -118,7 +130,7 @@ NetStatus g_net;
 static void diag(const char *fmt, ...)
 {
     char path[300];
-    char line[160];
+    char line[192];
     va_list ap;
     FILE *f;
 
@@ -242,6 +254,49 @@ static void save_net_config(void)
     fclose(f);
 }
 
+/* ---- module loading (net-specific loader, generic fallback) ---- */
+struct NetMod { int net; int psp; const char *name; int required; };
+static const struct NetMod g_mods[] = {
+    { PSP_NET_MODULE_COMMON,    PSP_MODULE_NET_COMMON,    "NET_COMMON",    1 },
+    { PSP_NET_MODULE_INET,      PSP_MODULE_NET_INET,      "NET_INET",      1 },
+    { PSP_NET_MODULE_PARSEURI,  PSP_MODULE_NET_PARSEURI,  "NET_PARSEURI",  0 },
+    { PSP_NET_MODULE_PARSEHTTP, PSP_MODULE_NET_PARSEHTTP, "NET_PARSEHTTP", 0 },
+    { PSP_NET_MODULE_HTTP,      PSP_MODULE_NET_HTTP,      "NET_HTTP",      0 },
+    { PSP_NET_MODULE_SSL,       PSP_MODULE_NET_SSL,       "NET_SSL",       0 },
+};
+#define NUM_MODS ((int)(sizeof g_mods / sizeof g_mods[0]))
+
+static int load_modules(int *fail_index, int *fail_rc)
+{
+    int i;
+
+    g_modmask = 0;
+    for (i = 0; i < NUM_MODS; i++) {
+        int r = sceUtilityLoadNetModule(g_mods[i].net);
+        if (r != 0 && r != SCE_ERROR_MODULE_ALREADY_LOADED) {
+            int r2 = sceUtilityLoadModule(g_mods[i].psp);
+            if (r2 == 0 || r2 == SCE_ERROR_MODULE_ALREADY_LOADED) {
+                r = 0;
+            } else {
+                r = r2;
+            }
+        }
+        if (r == 0 || r == SCE_ERROR_MODULE_ALREADY_LOADED) {
+            g_modmask |= (1u << i);
+            diag("init: module %s ok", g_mods[i].name);
+        } else {
+            diag("init: module %s FAILED r=%08x", g_mods[i].name, r);
+            if (g_mods[i].required) {
+                *fail_index = i;
+                *fail_rc = r;
+                return -1;
+            }
+            /* optional module: continue without it */
+        }
+    }
+    return 0;
+}
+
 /* ---- worker thread (publishes to g_msg only) ---- */
 static void do_connect(void)
 {
@@ -271,12 +326,12 @@ static void do_connect(void)
     /* Connect using the first saved profile (index 0). */
     r = sceNetApctlConnect(0);
     if (r < 0) {
-        diag("connect: apctl connect failed r=%08x", r);
+        diag("connect: sceNetApctlConnect(0) FAILED r=%08x", r);
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
         g_msg.error = NET_ERR_NO_PROFILE;
         snprintf(g_msg.status, sizeof g_msg.status,
-                 "No saved Wi-Fi profile on PSP");
+                 "sceNetApctlConnect r=%08x", r);
         msg_end();
         return;
     }
@@ -291,12 +346,13 @@ static void do_connect(void)
             msg_end();
             return;
         }
-        if (sceNetApctlGetState(&state) < 0) {
-            diag("connect: getstate failed");
+        r = sceNetApctlGetState(&state);
+        if (r < 0) {
+            diag("connect: sceNetApctlGetState FAILED r=%08x", r);
             break;
         }
         if (state == PSP_NET_APCTL_STATE_GOT_IP) {
-            diag("connect: got ip");
+            diag("connect: GOT_IP");
             msg_begin();
             g_msg.state = NET_STATE_CONNECTED;
             g_msg.error = NET_ERR_NONE;
@@ -312,7 +368,7 @@ static void do_connect(void)
     g_msg.state = NET_STATE_DISCONNECTED;
     g_msg.error = NET_ERR_CONNECT_TIMEOUT;
     snprintf(g_msg.status, sizeof g_msg.status,
-             "Connection timed out (state %d)", state);
+             "Association timeout (state %d)", state);
     msg_end();
 }
 
@@ -335,8 +391,6 @@ static void do_refresh(void)
     diag("refresh: download r=%d http=%d lines=%d", r, status, lines);
 
     if (r != 0) {
-        /* Download failed: the temporary file is already removed and the
-           existing catalogue is untouched. */
         msg_begin();
         g_msg.state = NET_STATE_REFRESH_FAILED;
         g_msg.error = (NetError)(-r);
@@ -346,7 +400,6 @@ static void do_refresh(void)
         return;
     }
 
-    /* Complete download staged; the UI thread will import it. */
     msg_begin();
     g_msg.state = NET_STATE_REFRESHING;
     g_msg.error = NET_ERR_NONE;
@@ -411,7 +464,6 @@ static void pump_import(void)
         return;
     }
 
-    /* Publish live counters. */
     g_net.entries_retrieved = g_cur_stats.retrieved;
     g_net.entries_added     = g_cur_stats.added;
     g_net.entries_updated   = g_cur_stats.updated;
@@ -436,17 +488,16 @@ static void pump_import(void)
 /* ---- public API ---- */
 void network_init(void)
 {
-    static const int mods[] = {
-        PSP_MODULE_NET_COMMON, PSP_MODULE_NET_INET, PSP_MODULE_NET_PARSEURI,
-        PSP_MODULE_NET_PARSEHTTP, PSP_MODULE_NET_HTTP, PSP_MODULE_NET_SSL
-    };
     int i;
     int ok = 1;
-    int loadfail = 0;
+    int fail_index = -1;
+    int fail_rc = 0;
+    int r;
 
     memset(&g_net, 0, sizeof g_net);
     memset(&g_msg, 0, sizeof g_msg);
     g_initmask = 0;
+    g_modmask = 0;
     g_inited = 0;
     g_worker_thid = -1;
     g_job = 0;
@@ -469,59 +520,69 @@ void network_init(void)
 
     diag("init: begin switch=%d source=%s", g_net.wlan_switch_on, g_net.source);
 
-    for (i = 0; i < (int)(sizeof mods / sizeof mods[0]); i++) {
-        int r = sceUtilityLoadModule(mods[i]);
-        if (r < 0 && r != SCE_ERROR_MODULE_ALREADY_LOADED) {
-            diag("init: load module %d failed r=%08x", mods[i], r);
-            ok = 0;
-            loadfail = 1;
-            break;
-        }
-    }
-    if (!ok) {
+    if (load_modules(&fail_index, &fail_rc) != 0) {
         g_net.error = NET_ERR_INIT;
-        set_status("Network modules unavailable");
-        g_inited = 1;   /* still allow a clean (partial) shutdown */
+        set_status("init failed: %s %08x", g_mods[fail_index].name, fail_rc);
+        g_inited = 1;   /* allow clean partial shutdown */
         return;
     }
 
-    if (sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000) < 0) { ok = 0; diag("init: net failed"); }
+    /* Required stack. */
+    r = sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000);
+    if (r < 0) { ok = 0; diag("init: sceNetInit FAILED r=%08x", r); }
     else g_initmask |= INIT_NET;
 
-    if (ok && sceNetInetInit() < 0) { ok = 0; diag("init: inet failed"); }
-    else if (ok) g_initmask |= INIT_INET;
+    if (ok) {
+        r = sceNetInetInit();
+        if (r < 0) { ok = 0; diag("init: sceNetInetInit FAILED r=%08x", r); }
+        else g_initmask |= INIT_INET;
+    }
 
-    if (ok && sceNetApctlInit(0x1000, 0x20) < 0) { ok = 0; diag("init: apctl failed"); }
-    else if (ok) g_initmask |= INIT_APCTL;
+    if (ok) {
+        r = sceNetApctlInit(0x1000, 0x20);
+        if (r < 0) { ok = 0; diag("init: sceNetApctlInit FAILED r=%08x", r); }
+        else g_initmask |= INIT_APCTL;
+    }
 
-    if (ok && sceNetResolverInit() < 0) { ok = 0; diag("init: resolver failed"); }
-    else if (ok) g_initmask |= INIT_RESOLVER;
-
-    if (ok && sceHttpInit(0x20000) < 0) { ok = 0; diag("init: http failed"); }
-    else if (ok) g_initmask |= INIT_HTTP;
-
-    if (ok && sceSslInit(0x28000) < 0) { ok = 0; diag("init: ssl failed"); }
-    else if (ok) g_initmask |= INIT_SSL;
-
-    if (ok && sceHttpsInit(0, 0, 0, 0) < 0) { ok = 0; diag("init: https failed"); }
-    else if (ok) g_initmask |= INIT_HTTPS;
-
+    /* Optional stack: failures are logged but do not prevent Connect. */
+    if (ok) {
+        r = sceNetResolverInit();
+        if (r < 0) diag("init: sceNetResolverInit failed r=%08x (optional)", r);
+        else g_initmask |= INIT_RESOLVER;
+    }
+    if (ok) {
+        r = sceHttpInit(0x20000);
+        if (r < 0) diag("init: sceHttpInit failed r=%08x (optional)", r);
+        else g_initmask |= INIT_HTTP;
+    }
+    if (ok) {
+        r = sceSslInit(0x28000);
+        if (r < 0) diag("init: sceSslInit failed r=%08x (optional)", r);
+        else g_initmask |= INIT_SSL;
+    }
+    if (ok) {
+        r = sceHttpsInit(0, 0, 0, 0);
+        if (r < 0) diag("init: sceHttpsInit failed r=%08x (optional)", r);
+        else g_initmask |= INIT_HTTPS;
+    }
     if (ok)
         sceHttpsLoadDefaultCert(0, 0);   /* verification stays at default */
 
     g_inited = 1;
 
-    /* The worker is required for any network action. It needs net + apctl
-       (connect); HTTP/SSL are only needed for refresh, so a partial init that
-       still has net+apctl gets a worker and can at least attempt a connection
-       and report a precise error. */
-    if (!(g_initmask & INIT_NET) || !(g_initmask & INIT_APCTL)) {
+    if (!ok) {
+        /* Required stack failed: report which one via the initmask. */
+        const char *which = "net";
+        if (!(g_initmask & INIT_NET)) which = "sceNetInit";
+        else if (!(g_initmask & INIT_INET)) which = "sceNetInetInit";
+        else if (!(g_initmask & INIT_APCTL)) which = "sceNetApctlInit";
         g_net.error = NET_ERR_INIT;
-        set_status("Network init failed");
-        diag("init: fatal (net/apctl missing) mask=%02x", g_initmask);
+        set_status("init failed: %s", which);
+        diag("init: fatal, missing %s mask=%02x", which, g_initmask);
         return;
     }
 
+    /* Worker is required for any action; net+apctl are up here. */
     g_worker_run = 1;
     g_worker_thid = sceKernelCreateThread("net_worker", worker_thread,
                                           WORKER_PRIO, WORKER_STACK, 0, NULL);
@@ -531,30 +592,30 @@ void network_init(void)
     } else {
         g_worker_thid = -1;
         g_net.error = NET_ERR_INIT;
-        set_status("Network worker thread failed");
-        diag("init: worker create failed thid=%d", g_worker_thid);
+        set_status("worker thread failed thid=%d", g_worker_thid);
+        diag("init: sceKernelCreateThread FAILED thid=%d", g_worker_thid);
         return;
     }
 
     if (!(g_initmask & INIT_HTTP)) {
-        g_net.error = NET_ERR_INIT;
-        set_status("Network limited: HTTP unavailable");
-        diag("init: http missing (refresh disabled)");
-        return;
-    }
-
-    if (!g_net.wlan_switch_on) {
+        /* Connect still works (net+apctl+worker are up); only refresh is
+           unavailable. Do not report a fatal init error here. */
+        set_status("HTTP unavailable (refresh disabled)");
+        diag("init: HTTP missing, refresh disabled");
+    } else if (!g_net.wlan_switch_on) {
         g_net.error = NET_ERR_SWITCH_OFF;
         set_status("Wi-Fi switch is off");
     } else {
         set_status("Disconnected");
     }
-    (void)loadfail;
+    (void)i;
 }
 
 void network_shutdown(void)
 {
     int tries;
+    int i;
+    int r;
 
     if (!g_inited)
         return;
@@ -571,8 +632,6 @@ void network_shutdown(void)
     g_importing = 0;
     g_stage_ready = 0;
 
-    /* Wait for the worker to finish gracefully; it observes g_cancel inside
-       the connect loop and the HTTP read loop. */
     if (g_worker_thid >= 0) {
         tries = SHUTDOWN_TRIES;
         while (tries-- > 0 && !g_worker_done)
@@ -596,12 +655,15 @@ void network_shutdown(void)
     if (g_initmask & INIT_NET)      sceNetTerm();
     g_initmask = 0;
 
-    sceUtilityUnloadModule(PSP_MODULE_NET_SSL);
-    sceUtilityUnloadModule(PSP_MODULE_NET_HTTP);
-    sceUtilityUnloadModule(PSP_MODULE_NET_PARSEHTTP);
-    sceUtilityUnloadModule(PSP_MODULE_NET_PARSEURI);
-    sceUtilityUnloadModule(PSP_MODULE_NET_INET);
-    sceUtilityUnloadModule(PSP_MODULE_NET_COMMON);
+    /* Unload in reverse; use the net loader with generic fallback. */
+    for (i = NUM_MODS - 1; i >= 0; i--) {
+        if (!(g_modmask & (1u << i)))
+            continue;
+        r = sceUtilityUnloadNetModule(g_mods[i].net);
+        if (r != 0 && r != SCE_ERROR_NET_MODULE_NOT_LOADED)
+            sceUtilityUnloadModule(g_mods[i].psp);
+    }
+    g_modmask = 0;
 
     g_inited = 0;
     diag("shutdown: done");
@@ -615,7 +677,6 @@ void network_poll(void)
     if (!g_inited)
         return;
 
-    /* Physical WLAN switch may change at any time. */
     sw = sceWlanGetSwitchState() ? 1 : 0;
     if (sw != g_net.wlan_switch_on) {
         g_net.wlan_switch_on = sw;
@@ -630,7 +691,6 @@ void network_poll(void)
         }
     }
 
-    /* Consume a stable worker message (seqlock). */
     if (msg_take(&m) && m.seq != g_last_applied_seq) {
         g_last_applied_seq = m.seq;
         g_net.state = m.state;
@@ -645,7 +705,6 @@ void network_poll(void)
         }
     }
 
-    /* Drive the staged import in bounded batches on this (UI) thread. */
     pump_import();
 }
 
@@ -656,8 +715,8 @@ void network_connect(void)
          g_stage_ready);
 
     if (!g_inited || g_worker_thid < 0) {
+        /* Keep the specific init-failure status set during network_init. */
         g_net.error = NET_ERR_INIT;
-        set_status("Network unavailable (init failed)");
         state_set_status("Network unavailable");
         return;
     }
@@ -667,7 +726,6 @@ void network_connect(void)
         return;
     }
 
-    /* Immediate, visible feedback before the worker even runs. */
     g_cancel = 0;
     g_net.state = NET_STATE_CONNECTING;
     g_net.error = NET_ERR_NONE;
@@ -710,7 +768,6 @@ void network_refresh(void)
 
     if (!g_inited || g_worker_thid < 0) {
         g_net.error = NET_ERR_INIT;
-        set_status("Network unavailable (init failed)");
         state_set_status("Network unavailable");
         return;
     }
@@ -720,7 +777,6 @@ void network_refresh(void)
         return;
     }
 
-    /* Immediate, visible feedback before the worker even runs. */
     g_cancel = 0;
     g_net.state = NET_STATE_REFRESHING;
     g_net.error = NET_ERR_NONE;
