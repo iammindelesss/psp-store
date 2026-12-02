@@ -83,6 +83,8 @@
 #define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
 #define NET_POOL_SIZE     0x20000   /* sceNetInit memory pool (128 KiB) */
 #define APCTL_PROFILE     1         /* first saved profile (1-indexed, per SDK sample) */
+#define APCTL_STACK       0x8000    /* APCTL internal thread stack (32 KiB) */
+#define APCTL_PRIO        0x20      /* APCTL internal thread priority */
 
 /* Which subsystems were successfully initialised (for clean shutdown). */
 static unsigned int g_initmask;
@@ -759,7 +761,7 @@ void network_init(void)
     }
 
     if (ok) {
-        r = sceNetApctlInit(0x1000, 0x20);
+        r = sceNetApctlInit(APCTL_STACK, APCTL_PRIO);
         if (r < 0) { ok = 0; diag("init: sceNetApctlInit FAILED r=%08x", (unsigned)r); }
         else g_initmask |= INIT_APCTL;
     }
