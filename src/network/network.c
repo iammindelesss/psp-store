@@ -15,14 +15,18 @@
  *
  * Module loading uses the SDK's net-specific loader (sceUtilityLoadNetModule,
  * the API the official infrastructure-WiFi sample uses) with a fallback to the
- * generic sceUtilityLoadModule. Only NET_COMMON and NET_INET are required to
- * load; the rest are optional. Only sceNetInit/sceNetInetInit/sceNetApctlInit
- * are required to come up; resolver/HTTP/SSL/HTTPS failures are non-fatal so a
- * Connect attempt can still run and report a precise APCTL result.
+ * generic sceUtilityLoadModule. Only NET_COMMON and NET_INET are loaded at
+ * start-up; PARSEURI/PARSEHTTP/HTTP/SSL are loaded lazily at refresh time so
+ * peak start-up memory stays low enough for sceNetInit's pool. Only
+ * sceNetInit/sceNetInetInit/sceNetApctlInit are required to come up; a failure
+ * to load the optional HTTP/SSL stack never prevents a Wi-Fi connection.
  *
  * Diagnostics: every failure appends the exact API name and PSP return code to
  * "net.log" next to the EBOOT, and the on-screen status shows the failing
- * API/code (there is no console on hardware).
+ * API/code (there is no console on hardware). Memory is measured with
+ * sceKernelTotalFreeMemSize()/sceKernelMaxFreeMemSize() before and after each
+ * module load and immediately before sceNetInit, so allocation failures can be
+ * diagnosed rather than hidden.
  *
  * Verified PSPSDK entry points:
  *   sceUtilityLoadNetModule / sceUtilityUnloadNetModule (psputility_netmodules.h)
@@ -77,6 +81,7 @@
 #define WORKER_PRIO       0x11
 #define IMPORT_BATCH      16    /* records imported per frame (UI thread) */
 #define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
+#define NET_POOL_SIZE     0x20000   /* sceNetInit memory pool (128 KiB) */
 
 /* Which subsystems were successfully initialised (for clean shutdown). */
 static unsigned int g_initmask;
@@ -90,6 +95,13 @@ static unsigned int g_initmask;
 
 /* Which net modules were loaded (bit per module index) for unload. */
 static unsigned int g_modmask;
+
+/* Lazily-loaded HTTP(S) stack (worker thread owns these; UI reads them only
+   during shutdown, after the worker has exited). */
+static unsigned int g_http_initmask;
+static unsigned int g_http_modmask;
+static int          g_http_ready;
+static int          g_http_err;
 
 static int  g_inited;
 static int  g_worker_thid = -1;
@@ -143,6 +155,16 @@ static void diag(const char *fmt, ...)
     va_end(ap);
     fprintf(f, "%s\n", line);
     fclose(f);
+}
+
+/* Append a memory measurement (total free + largest free block) to net.log.
+   SceSize is 32-bit; cast to unsigned for %u. */
+static void log_mem(const char *where)
+{
+    SceSize total = sceKernelTotalFreeMemSize();
+    SceSize maxb  = sceKernelMaxFreeMemSize();
+    diag("mem: %-18s total=%u maxblock=%u",
+         where, (unsigned int)total, (unsigned int)maxb);
 }
 
 /* ---- seqlock message helpers ---- */
@@ -264,36 +286,92 @@ static const struct NetMod g_mods[] = {
     { PSP_NET_MODULE_HTTP,      PSP_MODULE_NET_HTTP,      "NET_HTTP",      0 },
     { PSP_NET_MODULE_SSL,       PSP_MODULE_NET_SSL,       "NET_SSL",       0 },
 };
-#define NUM_MODS ((int)(sizeof g_mods / sizeof g_mods[0]))
 
-static int load_modules(int *fail_index, int *fail_rc)
+/* Module indices (order matters: dependencies load first). */
+enum {
+    MOD_COMMON = 0, MOD_INET, MOD_PARSEURI, MOD_PARSEHTTP, MOD_HTTP, MOD_SSL
+};
+
+/* Load one module with the net-specific loader, falling back to the generic
+   loader. Returns 0 on success (or already loaded), the error code otherwise. */
+static int load_one_module(int idx)
+{
+    int r = sceUtilityLoadNetModule(g_mods[idx].net);
+    if (r != 0 && r != SCE_ERROR_MODULE_ALREADY_LOADED) {
+        int r2 = sceUtilityLoadModule(g_mods[idx].psp);
+        r = (r2 == 0 || r2 == SCE_ERROR_MODULE_ALREADY_LOADED) ? 0 : r2;
+    }
+    return (r == 0 || r == SCE_ERROR_MODULE_ALREADY_LOADED) ? 0 : r;
+}
+
+/* Load ONLY the core modules (COMMON, INET) required for association. HTTP/SSL
+   are deliberately deferred to refresh time to keep peak start-up memory low
+   (loading all six PRX modules exhausted the PSP's free RAM). */
+static int load_core_modules(void)
 {
     int i;
 
     g_modmask = 0;
-    for (i = 0; i < NUM_MODS; i++) {
-        int r = sceUtilityLoadNetModule(g_mods[i].net);
-        if (r != 0 && r != SCE_ERROR_MODULE_ALREADY_LOADED) {
-            int r2 = sceUtilityLoadModule(g_mods[i].psp);
-            if (r2 == 0 || r2 == SCE_ERROR_MODULE_ALREADY_LOADED) {
-                r = 0;
-            } else {
-                r = r2;
-            }
+    for (i = MOD_COMMON; i <= MOD_INET; i++) {
+        int r;
+        log_mem(g_mods[i].name);
+        r = load_one_module(i);
+        if (r != 0) {
+            diag("init: module %s FAILED r=%08x", g_mods[i].name, (unsigned)r);
+            return r;
         }
-        if (r == 0 || r == SCE_ERROR_MODULE_ALREADY_LOADED) {
-            g_modmask |= (1u << i);
-            diag("init: module %s ok", g_mods[i].name);
-        } else {
-            diag("init: module %s FAILED r=%08x", g_mods[i].name, r);
-            if (g_mods[i].required) {
-                *fail_index = i;
-                *fail_rc = r;
-                return -1;
-            }
-            /* optional module: continue without it */
-        }
+        g_modmask |= (1u << i);
+        diag("init: module %s ok", g_mods[i].name);
+        log_mem(g_mods[i].name);
     }
+    return 0;
+}
+
+/* Bring up the HTTP(S) stack on demand (worker thread, refresh only). Loads
+   PARSEURI..SSL, then resolver/HTTP/SSL/HTTPS. Any failure returns -1 with the
+   exact code in g_http_err; basic Wi-Fi (connect) is unaffected because it
+   never calls this. Certificate verification stays at the SDK default. */
+static int ensure_http_stack(void)
+{
+    int i;
+    int r;
+
+    if (g_http_ready)
+        return 0;
+
+    for (i = MOD_PARSEURI; i <= MOD_SSL; i++) {
+        log_mem(g_mods[i].name);
+        r = load_one_module(i);
+        if (r != 0) {
+            diag("http: module %s FAILED r=%08x", g_mods[i].name, (unsigned)r);
+            g_http_err = r;
+            return -1;
+        }
+        g_http_modmask |= (1u << i);
+        diag("http: module %s ok", g_mods[i].name);
+        log_mem(g_mods[i].name);
+    }
+
+    r = sceNetResolverInit();
+    if (r < 0) { diag("http: sceNetResolverInit FAILED r=%08x", (unsigned)r); g_http_err = r; return -1; }
+    g_http_initmask |= INIT_RESOLVER;
+
+    r = sceHttpInit(0x20000);
+    if (r < 0) { diag("http: sceHttpInit FAILED r=%08x", (unsigned)r); g_http_err = r; return -1; }
+    g_http_initmask |= INIT_HTTP;
+
+    r = sceSslInit(0x28000);
+    if (r < 0) { diag("http: sceSslInit FAILED r=%08x", (unsigned)r); g_http_err = r; return -1; }
+    g_http_initmask |= INIT_SSL;
+
+    r = sceHttpsInit(0, 0, 0, 0);
+    if (r < 0) { diag("http: sceHttpsInit FAILED r=%08x", (unsigned)r); g_http_err = r; return -1; }
+    g_http_initmask |= INIT_HTTPS;
+
+    sceHttpsLoadDefaultCert(0, 0);   /* verification stays at default */
+
+    g_http_ready = 1;
+    log_mem("http ready");
     return 0;
 }
 
@@ -385,6 +463,20 @@ static void do_refresh(void)
     g_msg.stage_ready = 0;
     snprintf(g_msg.status, sizeof g_msg.status, "Refreshing catalogue...");
     msg_end();
+
+    /* HTTP/SSL modules are loaded only now (not at start-up) to keep peak
+       memory low. A failure here must not affect basic Wi-Fi. */
+    if (ensure_http_stack() != 0) {
+        diag("refresh: http stack unavailable err=%08x", (unsigned)g_http_err);
+        msg_begin();
+        g_msg.state = NET_STATE_REFRESH_FAILED;
+        g_msg.error = NET_ERR_INIT;
+        g_msg.stage_ready = 0;
+        snprintf(g_msg.status, sizeof g_msg.status,
+                 "HTTP/SSL init failed %08x", (unsigned)g_http_err);
+        msg_end();
+        return;
+    }
 
     snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
     r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status);
@@ -488,16 +580,17 @@ static void pump_import(void)
 /* ---- public API ---- */
 void network_init(void)
 {
-    int i;
     int ok = 1;
-    int fail_index = -1;
-    int fail_rc = 0;
     int r;
 
     memset(&g_net, 0, sizeof g_net);
     memset(&g_msg, 0, sizeof g_msg);
     g_initmask = 0;
     g_modmask = 0;
+    g_http_initmask = 0;
+    g_http_modmask = 0;
+    g_http_ready = 0;
+    g_http_err = 0;
     g_inited = 0;
     g_worker_thid = -1;
     g_job = 0;
@@ -519,54 +612,42 @@ void network_init(void)
     g_net.catalogue_count = catalogue_count();
 
     diag("init: begin switch=%d source=%s", g_net.wlan_switch_on, g_net.source);
+    log_mem("start");
 
-    if (load_modules(&fail_index, &fail_rc) != 0) {
+    /* Core modules only (COMMON, INET). HTTP/SSL are deferred to refresh. */
+    r = load_core_modules();
+    if (r != 0) {
         g_net.error = NET_ERR_INIT;
-        set_status("init failed: %s %08x", g_mods[fail_index].name, fail_rc);
+        set_status("init failed: core module %08x", (unsigned)r);
         g_inited = 1;   /* allow clean partial shutdown */
         return;
     }
 
-    /* Required stack. */
-    r = sceNetInit(0x20000, 0x20, 0x1000, 0x20, 0x1000);
-    if (r < 0) { ok = 0; diag("init: sceNetInit FAILED r=%08x", r); }
-    else g_initmask |= INIT_NET;
+    /* Report the largest free block against the pool we are about to request,
+       so an allocation failure can be interpreted (not hidden). */
+    log_mem("before sceNetInit");
+    {
+        unsigned int maxb = (unsigned int)sceKernelMaxFreeMemSize();
+        if (maxb < NET_POOL_SIZE)
+            diag("init: WARN maxblock %u < net pool %u", maxb,
+                 (unsigned int)NET_POOL_SIZE);
+    }
+
+    r = sceNetInit(NET_POOL_SIZE, 0x20, 0x1000, 0x20, 0x1000);
+    if (r < 0) { ok = 0; diag("init: sceNetInit FAILED r=%08x", (unsigned)r); }
+    else { g_initmask |= INIT_NET; log_mem("after sceNetInit"); }
 
     if (ok) {
         r = sceNetInetInit();
-        if (r < 0) { ok = 0; diag("init: sceNetInetInit FAILED r=%08x", r); }
+        if (r < 0) { ok = 0; diag("init: sceNetInetInit FAILED r=%08x", (unsigned)r); }
         else g_initmask |= INIT_INET;
     }
 
     if (ok) {
         r = sceNetApctlInit(0x1000, 0x20);
-        if (r < 0) { ok = 0; diag("init: sceNetApctlInit FAILED r=%08x", r); }
+        if (r < 0) { ok = 0; diag("init: sceNetApctlInit FAILED r=%08x", (unsigned)r); }
         else g_initmask |= INIT_APCTL;
     }
-
-    /* Optional stack: failures are logged but do not prevent Connect. */
-    if (ok) {
-        r = sceNetResolverInit();
-        if (r < 0) diag("init: sceNetResolverInit failed r=%08x (optional)", r);
-        else g_initmask |= INIT_RESOLVER;
-    }
-    if (ok) {
-        r = sceHttpInit(0x20000);
-        if (r < 0) diag("init: sceHttpInit failed r=%08x (optional)", r);
-        else g_initmask |= INIT_HTTP;
-    }
-    if (ok) {
-        r = sceSslInit(0x28000);
-        if (r < 0) diag("init: sceSslInit failed r=%08x (optional)", r);
-        else g_initmask |= INIT_SSL;
-    }
-    if (ok) {
-        r = sceHttpsInit(0, 0, 0, 0);
-        if (r < 0) diag("init: sceHttpsInit failed r=%08x (optional)", r);
-        else g_initmask |= INIT_HTTPS;
-    }
-    if (ok)
-        sceHttpsLoadDefaultCert(0, 0);   /* verification stays at default */
 
     g_inited = 1;
 
@@ -579,6 +660,7 @@ void network_init(void)
         g_net.error = NET_ERR_INIT;
         set_status("init failed: %s", which);
         diag("init: fatal, missing %s mask=%02x", which, g_initmask);
+        log_mem("init failed");
         return;
     }
 
@@ -597,18 +679,14 @@ void network_init(void)
         return;
     }
 
-    if (!(g_initmask & INIT_HTTP)) {
-        /* Connect still works (net+apctl+worker are up); only refresh is
-           unavailable. Do not report a fatal init error here. */
-        set_status("HTTP unavailable (refresh disabled)");
-        diag("init: HTTP missing, refresh disabled");
-    } else if (!g_net.wlan_switch_on) {
+    /* HTTP/SSL are loaded on demand at refresh time; Connect is ready now. */
+    if (!g_net.wlan_switch_on) {
         g_net.error = NET_ERR_SWITCH_OFF;
         set_status("Wi-Fi switch is off");
     } else {
         set_status("Disconnected");
     }
-    (void)i;
+    log_mem("init done");
 }
 
 void network_shutdown(void)
@@ -646,17 +724,30 @@ void network_shutdown(void)
     catalogue_sync_close();
     diag("shutdown: worker stopped");
 
-    if (g_initmask & INIT_HTTPS)    sceHttpsEnd();
-    if (g_initmask & INIT_SSL)      sceSslEnd();
-    if (g_initmask & INIT_HTTP)     sceHttpEnd();
-    if (g_initmask & INIT_RESOLVER) sceNetResolverTerm();
+    /* Lazy HTTP(S) stack (worker is gone, safe to tear down). */
+    if (g_http_initmask & INIT_HTTPS)    sceHttpsEnd();
+    if (g_http_initmask & INIT_SSL)      sceSslEnd();
+    if (g_http_initmask & INIT_HTTP)     sceHttpEnd();
+    if (g_http_initmask & INIT_RESOLVER) sceNetResolverTerm();
+    g_http_initmask = 0;
+
     if (g_initmask & INIT_APCTL)    sceNetApctlTerm();
     if (g_initmask & INIT_INET)     sceNetInetTerm();
     if (g_initmask & INIT_NET)      sceNetTerm();
     g_initmask = 0;
 
-    /* Unload in reverse; use the net loader with generic fallback. */
-    for (i = NUM_MODS - 1; i >= 0; i--) {
+    /* Unload lazy modules in reverse first, then the core modules. */
+    for (i = MOD_SSL; i >= MOD_PARSEURI; i--) {
+        if (!(g_http_modmask & (1u << i)))
+            continue;
+        r = sceUtilityUnloadNetModule(g_mods[i].net);
+        if (r != 0 && r != SCE_ERROR_NET_MODULE_NOT_LOADED)
+            sceUtilityUnloadModule(g_mods[i].psp);
+    }
+    g_http_modmask = 0;
+    g_http_ready = 0;
+
+    for (i = MOD_INET; i >= MOD_COMMON; i--) {
         if (!(g_modmask & (1u << i)))
             continue;
         r = sceUtilityUnloadNetModule(g_mods[i].net);
