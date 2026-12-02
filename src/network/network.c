@@ -82,7 +82,8 @@
 #define IMPORT_BATCH      16    /* records imported per frame (UI thread) */
 #define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
 #define NET_POOL_SIZE     0x20000   /* sceNetInit memory pool (128 KiB) */
-#define APCTL_PROFILE     1         /* first saved profile (1-indexed, per SDK sample) */
+#define APCTL_PROFILE     0         /* APCTL profile index is 0-based; 0 = first saved */
+#define MAX_NET_CONFIGS   16        /* upper bound for saved-config enumeration */
 #define APCTL_STACK       0x8000    /* APCTL internal thread stack (32 KiB) */
 #define APCTL_PRIO        0x20      /* APCTL internal thread priority */
 
@@ -460,17 +461,53 @@ static void dns_test(const char *url)
     sceNetResolverDelete(rid);
 }
 
+/* Enumerate saved network configurations with the utility netparam API and
+   return the APCTL profile index (0-based) of the first saved config, or -1 if
+   none is found. The netparam API numbers configs 1..n, while
+   sceNetApctlConnect() uses a 0-based slot (slot 0 = first saved), so the
+   mapping is apctl_index = config_id - 1. This detects the real saved profile
+   instead of assuming an index. */
+static int find_first_profile(void)
+{
+    int id;
+    int found = -1;
+
+    for (id = 1; id <= MAX_NET_CONFIGS; id++) {
+        int exists = sceUtilityCheckNetParam(id);
+        netData d;
+
+        if (exists != 0) {
+            /* 0x80110601 = no such configuration. */
+            diag("profile: config %d absent (r=%08x)", id, (unsigned)exists);
+            continue;
+        }
+
+        memset(&d, 0, sizeof d);
+        if (sceUtilityGetNetParam(id, PSP_NETPARAM_SSID, &d) == 0 &&
+            d.asString[0] != 0) {
+            diag("profile: config %d ssid=%s -> apctl index %d",
+                 id, d.asString, id - 1);
+        } else {
+            diag("profile: config %d exists -> apctl index %d", id, id - 1);
+        }
+        if (found < 0)
+            found = id - 1;
+    }
+    return found;
+}
+
 /* ---- worker thread (publishes to g_msg only) ---- */
 static void do_connect(void)
 {
     int state = 0;
     int stateLast = -1;
+    int profile;
     int i;
     int sw;
     int r;
 
     sw = sceWlanGetSwitchState() ? 1 : 0;
-    diag("connect: begin switch=%d profile=%d", sw, APCTL_PROFILE);
+    diag("connect: begin switch=%d", sw);
     if (sw == 0) {
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
@@ -487,14 +524,20 @@ static void do_connect(void)
     snprintf(g_msg.status, sizeof g_msg.status, "Connecting to Wi-Fi...");
     msg_end();
 
-    /* Connect using the first saved profile. The SDK connection index is
-       1-based (every official sample passes 1 for the first profile); index 0
-       is invalid. There is no reliable saved-profile enumeration API, so the
-       documented index is used directly and the real return code is reported
-       rather than assuming the profile is missing. */
-    diag("connect: using saved profile index %d", APCTL_PROFILE);
-    r = sceNetApctlConnect(APCTL_PROFILE);
-    diag("connect: sceNetApctlConnect(%d) r=%08x", APCTL_PROFILE, (unsigned)r);
+    /* Detect the first saved configuration (netparam API) and map it to the
+       0-based APCTL profile slot. If enumeration finds nothing, fall back to
+       the documented first slot (0). The selected index and the real return
+       code are logged; a negative return is reported as a connect failure,
+       never as "no saved profile". */
+    profile = find_first_profile();
+    if (profile < 0) {
+        profile = APCTL_PROFILE;
+        diag("profile: enumeration found no saved config, using apctl index %d",
+             profile);
+    }
+    diag("connect: using saved profile index %d", profile);
+    r = sceNetApctlConnect(profile);
+    diag("connect: sceNetApctlConnect(%d) r=%08x", profile, (unsigned)r);
     if (r < 0) {
         int st = 0;
         int sr = sceNetApctlGetState(&st);
