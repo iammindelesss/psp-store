@@ -82,6 +82,7 @@
 #define IMPORT_BATCH      16    /* records imported per frame (UI thread) */
 #define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
 #define NET_POOL_SIZE     0x20000   /* sceNetInit memory pool (128 KiB) */
+#define APCTL_PROFILE     1         /* first saved profile (1-indexed, per SDK sample) */
 
 /* Which subsystems were successfully initialised (for clean shutdown). */
 static unsigned int g_initmask;
@@ -122,6 +123,7 @@ typedef struct {
     int    stage_lines;
     int    stage_status;
     int    stage_id;
+    int    ip_valid;             /* 1 once an IP address was obtained */
 } WorkerMsg;
 static WorkerMsg g_msg;
 
@@ -139,7 +141,7 @@ static SyncStats g_cur_stats;
 NetStatus g_net;
 
 /* ---- diagnostics (append to net.log; never blocks the UI) ---- */
-static void diag(const char *fmt, ...)
+void net_diag(const char *fmt, ...)
 {
     char path[300];
     char line[192];
@@ -156,6 +158,9 @@ static void diag(const char *fmt, ...)
     fprintf(f, "%s\n", line);
     fclose(f);
 }
+
+/* Internal alias so the rest of the file keeps using the short name. */
+#define diag net_diag
 
 /* Append a memory measurement (total free + largest free block) to net.log.
    SceSize is 32-bit; cast to unsigned for %u. */
@@ -368,23 +373,102 @@ static int ensure_http_stack(void)
     if (r < 0) { diag("http: sceHttpsInit FAILED r=%08x", (unsigned)r); g_http_err = r; return -1; }
     g_http_initmask |= INIT_HTTPS;
 
-    sceHttpsLoadDefaultCert(0, 0);   /* verification stays at default */
+    r = sceHttpsLoadDefaultCert(0, 0);   /* verification stays at default */
+    if (r < 0) diag("http: sceHttpsLoadDefaultCert FAILED r=%08x", (unsigned)r);
+    else diag("http: default cert loaded");
 
     g_http_ready = 1;
     log_mem("http ready");
     return 0;
 }
 
+/* ---- APCTL / DNS helpers (worker thread) ---- */
+static const char *apctl_state_name(int s)
+{
+    switch (s) {
+    case PSP_NET_APCTL_STATE_DISCONNECTED: return "DISCONNECTED";
+    case PSP_NET_APCTL_STATE_SCANNING:     return "SCANNING";
+    case PSP_NET_APCTL_STATE_JOINING:      return "JOINING";
+    case PSP_NET_APCTL_STATE_GETTING_IP:   return "GETTING_IP";
+    case PSP_NET_APCTL_STATE_GOT_IP:       return "GOT_IP";
+    case PSP_NET_APCTL_STATE_EAP_AUTH:     return "EAP_AUTH";
+    case PSP_NET_APCTL_STATE_KEY_EXCHANGE: return "KEY_EXCHANGE";
+    default:                               return "UNKNOWN";
+    }
+}
+
+/* Extract the host portion of an http(s) URL into out. */
+static void url_host(const char *url, char *out, size_t outsz)
+{
+    const char *p = url;
+    const char *start;
+    size_t n;
+
+    if (!out || outsz == 0)
+        return;
+    out[0] = 0;
+    if (!url)
+        return;
+    if (strncmp(p, "http://", 7) == 0)
+        p += 7;
+    else if (strncmp(p, "https://", 8) == 0)
+        p += 8;
+    start = p;
+    while (*p && *p != '/' && *p != ':' && *p != '?')
+        p++;
+    n = (size_t)(p - start);
+    if (n >= outsz)
+        n = outsz - 1;
+    memcpy(out, start, n);
+    out[n] = 0;
+}
+
+/* Explicit DNS test, separate from the HTTPS request, so a failure can be
+   attributed to resolution rather than TLS/HTTP. Requires the resolver to be
+   initialised (ensure_http_stack has run). */
+static void dns_test(const char *url)
+{
+    char host[96];
+    unsigned char buf[1024];
+    struct in_addr addr;
+    int rid = -1;
+    int r;
+
+    url_host(url, host, sizeof host);
+    if (host[0] == 0) {
+        diag("dns: no host in source");
+        return;
+    }
+
+    r = sceNetResolverCreate(&rid, buf, sizeof buf);
+    if (r < 0) {
+        diag("dns: sceNetResolverCreate FAILED r=%08x", (unsigned)r);
+        return;
+    }
+    r = sceNetResolverStartNtoA(rid, host, &addr, 5, 1);
+    if (r < 0) {
+        diag("dns: resolve %s FAILED r=%08x", host, (unsigned)r);
+    } else {
+        diag("dns: %s -> %u.%u.%u.%u", host,
+             (unsigned)(addr.s_addr & 0xff),
+             (unsigned)((addr.s_addr >> 8) & 0xff),
+             (unsigned)((addr.s_addr >> 16) & 0xff),
+             (unsigned)((addr.s_addr >> 24) & 0xff));
+    }
+    sceNetResolverDelete(rid);
+}
+
 /* ---- worker thread (publishes to g_msg only) ---- */
 static void do_connect(void)
 {
     int state = 0;
+    int stateLast = -1;
     int i;
     int sw;
     int r;
 
     sw = sceWlanGetSwitchState() ? 1 : 0;
-    diag("connect: begin switch=%d", sw);
+    diag("connect: begin switch=%d profile=%d", sw, APCTL_PROFILE);
     if (sw == 0) {
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
@@ -401,22 +485,24 @@ static void do_connect(void)
     snprintf(g_msg.status, sizeof g_msg.status, "Connecting to Wi-Fi...");
     msg_end();
 
-    /* Connect using the first saved profile (index 0). */
-    r = sceNetApctlConnect(0);
+    /* Connect using the first saved profile. The SDK connection index is
+       1-based (the official sample passes 1); index 0 is invalid. */
+    r = sceNetApctlConnect(APCTL_PROFILE);
+    diag("connect: sceNetApctlConnect(%d) r=%08x", APCTL_PROFILE, (unsigned)r);
     if (r < 0) {
-        diag("connect: sceNetApctlConnect(0) FAILED r=%08x", r);
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
         g_msg.error = NET_ERR_NO_PROFILE;
         snprintf(g_msg.status, sizeof g_msg.status,
-                 "sceNetApctlConnect r=%08x", r);
+                 "sceNetApctlConnect(%d) r=%08x", APCTL_PROFILE, (unsigned)r);
         msg_end();
         return;
     }
 
     for (i = 0; i < CONNECT_POLLS; i++) {
         if (g_cancel) {
-            diag("connect: cancelled");
+            diag("connect: cancelled at state=%d (%s)", state,
+                 apctl_state_name(state));
             msg_begin();
             g_msg.state = NET_STATE_DISCONNECTED;
             g_msg.error = NET_ERR_CANCELLED;
@@ -426,27 +512,53 @@ static void do_connect(void)
         }
         r = sceNetApctlGetState(&state);
         if (r < 0) {
-            diag("connect: sceNetApctlGetState FAILED r=%08x", r);
+            diag("connect: sceNetApctlGetState FAILED r=%08x", (unsigned)r);
             break;
         }
+        if (state != stateLast) {
+            diag("connect: state %d (%s)", state, apctl_state_name(state));
+            stateLast = state;
+            msg_begin();
+            g_msg.state = NET_STATE_CONNECTING;
+            g_msg.error = NET_ERR_NONE;
+            snprintf(g_msg.status, sizeof g_msg.status, "Connecting (%s)",
+                     apctl_state_name(state));
+            msg_end();
+        }
         if (state == PSP_NET_APCTL_STATE_GOT_IP) {
-            diag("connect: GOT_IP");
+            SceNetApctlInfo info;
+            char ip[16];
+            int got_ip = 0;
+
+            memset(&info, 0, sizeof info);
+            r = sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info);
+            if (r < 0) {
+                diag("connect: sceNetApctlGetInfo(IP) FAILED r=%08x",
+                     (unsigned)r);
+                snprintf(ip, sizeof ip, "?");
+            } else {
+                snprintf(ip, sizeof ip, "%s", info.ip);
+                diag("connect: GOT_IP ip=%s", ip);
+                got_ip = 1;
+            }
             msg_begin();
             g_msg.state = NET_STATE_CONNECTED;
             g_msg.error = NET_ERR_NONE;
-            snprintf(g_msg.status, sizeof g_msg.status, "Connected");
+            g_msg.ip_valid = got_ip;
+            snprintf(g_msg.status, sizeof g_msg.status, "Connected (%s)", ip);
             msg_end();
             return;
         }
         sceKernelDelayThread(CONNECT_POLL_US);
     }
 
-    diag("connect: timeout last state=%d", state);
+    diag("connect: timeout after %d polls last state=%d (%s)", i, state,
+         apctl_state_name(state));
     msg_begin();
     g_msg.state = NET_STATE_DISCONNECTED;
     g_msg.error = NET_ERR_CONNECT_TIMEOUT;
     snprintf(g_msg.status, sizeof g_msg.status,
-             "Association timeout (state %d)", state);
+             "Timeout at %s (state %d)", apctl_state_name(state), state);
     msg_end();
 }
 
@@ -477,6 +589,9 @@ static void do_refresh(void)
         msg_end();
         return;
     }
+
+    /* Explicit DNS test, separate from the HTTPS request below. */
+    dns_test(g_net.source);
 
     snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
     r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status);
@@ -786,6 +901,8 @@ void network_poll(void)
         g_last_applied_seq = m.seq;
         g_net.state = m.state;
         g_net.error = m.error;
+        g_net.ip_address_valid =
+            (m.state == NET_STATE_CONNECTED) ? m.ip_valid : 0;
         snprintf(g_net.status, sizeof g_net.status, "%s", m.status);
         if (m.stage_ready && m.stage_id != g_last_stage_id) {
             g_last_stage_id = m.stage_id;

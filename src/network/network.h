@@ -86,4 +86,9 @@ const char *network_state_name(NetState s);
 /* Format the last-refresh timestamp into buf ("Never" when unset). */
 void network_format_last_refresh(char *buf, int bufsz);
 
+/* Append a diagnostic line to net.log (next to the EBOOT). Used by the HTTP
+   layer to record each stage (DNS/connect, TLS/send, HTTP status) so a
+   refresh failure can be attributed to the right layer. */
+void net_diag(const char *fmt, ...);
+
 #endif /* PSPSTORE_NETWORK_H */

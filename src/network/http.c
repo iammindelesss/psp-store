@@ -30,6 +30,7 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
     int tmpl = -1, conn = -1, req = -1;
     int status = 0;
     int rc = 0;
+    int r;
     unsigned int total = 0;
     unsigned int timeout_us;
     unsigned char buf[HTTP_CHUNK];
@@ -44,8 +45,10 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
     timeout_us = (unsigned int)timeout_s * 1000000u;
 
     tmpl = sceHttpCreateTemplate((char *)"PSP-Store/0.5", 1, 0);
-    if (tmpl < 0)
+    if (tmpl < 0) {
+        net_diag("http: sceHttpCreateTemplate FAILED r=%08x", (unsigned)tmpl);
         return -NET_ERR_HTTP;
+    }
 
     /* Apply timeouts at the template level so they cover DNS + connect. */
     sceHttpSetResolveTimeOut(tmpl, timeout_us);
@@ -59,6 +62,7 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
 
     conn = sceHttpCreateConnectionWithURL(tmpl, url, 0);
     if (conn < 0) {
+        net_diag("http: connect/DNS FAILED r=%08x", (unsigned)conn);
         rc = -NET_ERR_HTTP;
         goto cleanup;
     }
@@ -69,21 +73,28 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
     req = sceHttpCreateRequestWithURL(conn, PSP_HTTP_METHOD_GET,
                                       (char *)url, 0);
     if (req < 0) {
+        net_diag("http: sceHttpCreateRequestWithURL FAILED r=%08x",
+                 (unsigned)req);
         rc = -NET_ERR_HTTP;
         goto cleanup;
     }
 
-    if (sceHttpSendRequest(req, NULL, 0) < 0) {
+    r = sceHttpSendRequest(req, NULL, 0);
+    if (r < 0) {
+        net_diag("http: send/TLS FAILED r=%08x", (unsigned)r);
         rc = -NET_ERR_HTTP;
         goto cleanup;
     }
 
-    if (sceHttpGetStatusCode(req, &status) < 0) {
+    r = sceHttpGetStatusCode(req, &status);
+    if (r < 0) {
+        net_diag("http: sceHttpGetStatusCode FAILED r=%08x", (unsigned)r);
         rc = -NET_ERR_HTTP;
         goto cleanup;
     }
     if (http_status)
         *http_status = status;
+    net_diag("http: status=%d", status);
 
     /* Only a 2xx body is consumed; anything else preserves the catalogue. */
     if (status < 200 || status >= 300) {
@@ -120,6 +131,7 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
             }
         }
     }
+    net_diag("http: body bytes=%u", total);
 
 cleanup:
     if (req >= 0)
