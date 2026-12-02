@@ -716,6 +716,58 @@ static void do_connect(void)
     msg_end();
 }
 
+/* Connect to the first saved Wi-Fi profile on behalf of a refresh. Returns 0
+   once GOT_IP, -1 on failure, -2 if cancelled. Publishes no messages; the
+   caller owns the stage/status. Reuses the Connect action's profile
+   detection. */
+static int refresh_connect(void)
+{
+    int profile;
+    int i;
+    int r;
+    int state = 0;
+
+    profile = find_first_profile();
+    if (profile < 0)
+        profile = APCTL_PROFILE;
+    diag("refresh: connect using profile %d", profile);
+
+    r = sceNetApctlConnect(profile);
+    diag("refresh: sceNetApctlConnect(%d) r=%08x", profile, (unsigned)r);
+    if (r < 0) {
+        int st = 0;
+        /* Already associated (e.g. the system or the Connect action did it). */
+        if (sceNetApctlGetState(&st) == 0 &&
+            st == PSP_NET_APCTL_STATE_GOT_IP) {
+            diag("refresh: already connected (GOT_IP)");
+            return 0;
+        }
+        return -1;
+    }
+
+    for (i = 0; i < CONNECT_POLLS; i++) {
+        if (g_cancel)
+            return -2;
+        r = sceNetApctlGetState(&state);
+        if (r < 0) {
+            diag("refresh: sceNetApctlGetState FAILED r=%08x", (unsigned)r);
+            return -1;
+        }
+        if (state == PSP_NET_APCTL_STATE_GOT_IP) {
+            SceNetApctlInfo info;
+            memset(&info, 0, sizeof info);
+            if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0)
+                diag("refresh: GOT_IP ip=%s", info.ip);
+            else
+                diag("refresh: GOT_IP (ip unavailable)");
+            return 0;
+        }
+        sceKernelDelayThread(CONNECT_POLL_US);
+    }
+    diag("refresh: connect timeout last state=%d", state);
+    return -1;
+}
+
 static void do_refresh(void)
 {
     char tmp[300];
@@ -727,10 +779,10 @@ static void do_refresh(void)
     g_msg.state = NET_STATE_REFRESHING;
     g_msg.error = NET_ERR_NONE;
     g_msg.stage_ready = 0;
-    g_msg.prog_stage = NET_STAGE_HTTPS_INIT;
+    g_msg.prog_stage = NET_STAGE_INIT;
     g_msg.prog_downloaded = 0;
     g_msg.prog_total = 0;
-    snprintf(g_msg.status, sizeof g_msg.status, "Initialising HTTPS...");
+    snprintf(g_msg.status, sizeof g_msg.status, "Initialising networking...");
     msg_end();
 
     /* HTTP/SSL modules are loaded only now (not at start-up) to keep peak
@@ -748,14 +800,40 @@ static void do_refresh(void)
         return;
     }
 
-    /* Explicit DNS test, separate from the HTTPS request below. */
-    publish_stage(NET_STAGE_RESOLVING, "Resolving hostname...");
+    /* Phase 2: connect to Wi-Fi (no-op if already associated). */
+    publish_stage(NET_STAGE_CONNECTING, "Connecting to Wi-Fi...");
+    r = refresh_connect();
+    if (r != 0) {
+        msg_begin();
+        g_msg.state = NET_STATE_REFRESH_FAILED;
+        g_msg.stage_ready = 0;
+        if (r == -2) {
+            g_msg.error = NET_ERR_CANCELLED;
+            g_msg.prog_stage = NET_STAGE_CANCELLED;
+            snprintf(g_msg.status, sizeof g_msg.status, "Cancelled");
+            diag("refresh: cancelled during connect");
+        } else {
+            g_msg.error = NET_ERR_CONNECT_FAILED;
+            g_msg.prog_stage = NET_STAGE_FAILED;
+            snprintf(g_msg.status, sizeof g_msg.status,
+                     "Wi-Fi connection failed");
+            diag("refresh: connect failed");
+        }
+        msg_end();
+        return;
+    }
+
+    /* Phase 3: resolve the hostname (explicit, separate from the request). */
+    publish_stage(NET_STAGE_RESOLVING, "Resolving server...");
     dns_test(g_net.source);
     log_clock();
 
+    /* Phase 4: establish the secure connection. The TLS handshake happens
+       inside sceHttpSendRequest; the first byte-progress callback then moves
+       the stage to DOWNLOADING (phase 5). */
     snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
     g_last_prog_bytes = 0;
-    publish_stage(NET_STAGE_DOWNLOADING, "Downloading catalogue...");
+    publish_stage(NET_STAGE_HTTPS_INIT, "Establishing secure connection...");
     r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status,
                                 on_download_progress, NULL);
     diag("refresh: download r=%d http=%d lines=%d", r, status, lines);
@@ -790,7 +868,7 @@ static void do_refresh(void)
     g_msg.stage_lines = lines;
     g_msg.stage_status = status;
     snprintf(g_msg.status, sizeof g_msg.status,
-             "Catalogue downloaded (%d records), importing...", lines);
+             "Validating %d records...", lines);
     msg_end();
     diag("refresh: staged lines=%d id=%d", lines, g_msg.stage_id);
 }
@@ -1153,6 +1231,8 @@ void network_connect(void)
     g_net.prog_total = 0;
     g_net.prog_records_done = 0;
     g_net.prog_records_total = 0;
+    g_net.prog_percent = 0;
+    g_net.prog_indeterminate = 0;
     set_status("Starting connection...");
     state_set_status("Starting connection...");
     g_job = 1;
@@ -1204,11 +1284,13 @@ void network_refresh(void)
     g_cancel = 0;
     g_net.state = NET_STATE_REFRESHING;
     g_net.error = NET_ERR_NONE;
-    g_net.prog_stage = NET_STAGE_HTTPS_INIT;
+    g_net.prog_stage = NET_STAGE_INIT;
     g_net.prog_downloaded = 0;
     g_net.prog_total = 0;
     g_net.prog_records_done = 0;
     g_net.prog_records_total = 0;
+    g_net.prog_percent = 0;
+    g_net.prog_indeterminate = 0;
     g_last_prog_bytes = 0;
     set_status("Starting refresh...");
     state_set_status("Starting refresh...");
@@ -1267,15 +1349,58 @@ const char *network_stage_name(NetStage s)
 {
     switch (s) {
     case NET_STAGE_IDLE:        return "Idle";
-    case NET_STAGE_CONNECTING:  return "Connecting";
-    case NET_STAGE_HTTPS_INIT:  return "Initialising HTTPS";
-    case NET_STAGE_RESOLVING:   return "Resolving hostname";
+    case NET_STAGE_INIT:        return "Initialising networking";
+    case NET_STAGE_CONNECTING:  return "Connecting to Wi-Fi";
+    case NET_STAGE_RESOLVING:   return "Resolving server";
+    case NET_STAGE_HTTPS_INIT:  return "Establishing secure connection";
     case NET_STAGE_DOWNLOADING: return "Downloading catalogue";
     case NET_STAGE_VALIDATING:  return "Validating catalogue";
-    case NET_STAGE_IMPORTING:   return "Importing catalogue";
+    case NET_STAGE_IMPORTING:   return "Importing entries";
     case NET_STAGE_COMPLETED:   return "Completed";
     case NET_STAGE_FAILED:      return "Failed";
     case NET_STAGE_CANCELLED:   return "Cancelled";
     default:                    return "Unknown";
     }
+}
+
+/* Overall weighted progress across the whole refresh. Phase weights sum to
+   100: init 5, connect 15, resolve 10, TLS 15, download 30, validate 5,
+   import 15, complete 5. Within download/import a measured fraction is added;
+   otherwise the phase contributes only its completed predecessors (honest
+   milestone, never a timer). Returns -1 once failed/cancelled so the caller
+   freezes the last value. */
+int network_overall_percent(void)
+{
+    int base;
+    int weight;
+    int frac = 0;
+
+    switch (g_net.prog_stage) {
+    case NET_STAGE_IDLE:        return 0;
+    case NET_STAGE_INIT:        base = 0;  weight = 5;  break;
+    case NET_STAGE_CONNECTING:  base = 5;  weight = 15; break;
+    case NET_STAGE_RESOLVING:   base = 20; weight = 10; break;
+    case NET_STAGE_HTTPS_INIT:  base = 30; weight = 15; break;
+    case NET_STAGE_DOWNLOADING:
+        base = 45; weight = 30;
+        if (g_net.prog_total > 0)
+            frac = (int)((g_net.prog_downloaded * 100u) / g_net.prog_total);
+        break;
+    case NET_STAGE_VALIDATING:  base = 75; weight = 5;  break;
+    case NET_STAGE_IMPORTING:
+        base = 80; weight = 15;
+        if (g_net.prog_records_total > 0 && g_net.prog_records_done > 0)
+            frac = (g_net.prog_records_done * 100) / g_net.prog_records_total;
+        break;
+    case NET_STAGE_COMPLETED:   return 100;
+    case NET_STAGE_FAILED:
+    case NET_STAGE_CANCELLED:   return -1;
+    default:                    return 0;
+    }
+
+    if (frac > 100)
+        frac = 100;
+    if (frac < 0)
+        frac = 0;
+    return base + (weight * frac) / 100;
 }

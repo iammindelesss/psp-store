@@ -34,9 +34,10 @@ typedef enum {
    refresh/connect. */
 typedef enum {
     NET_STAGE_IDLE = 0,      /* nothing running */
+    NET_STAGE_INIT,          /* initialising networking / HTTP(S) stack */
     NET_STAGE_CONNECTING,    /* associating with Wi-Fi / acquiring IP */
-    NET_STAGE_HTTPS_INIT,    /* loading/initialising the HTTP(S) stack */
     NET_STAGE_RESOLVING,     /* resolving the hostname */
+    NET_STAGE_HTTPS_INIT,    /* establishing the secure HTTPS connection */
     NET_STAGE_DOWNLOADING,   /* streaming the catalogue body */
     NET_STAGE_VALIDATING,    /* download complete, records counted */
     NET_STAGE_IMPORTING,     /* importing records into the catalogue */
@@ -84,6 +85,8 @@ typedef struct {
     unsigned int prog_total;         /* Content-Length, 0 = unknown */
     int          prog_records_done;  /* records imported so far */
     int          prog_records_total; /* total records to import, 0 = unknown */
+    int          prog_percent;       /* last overall 0..100 (frozen on end) */
+    int          prog_indeterminate; /* 1 = download length unknown */
 } NetStatus;
 
 extern NetStatus g_net;
@@ -116,6 +119,12 @@ const char *network_state_name(NetState s);
 
 /* Human-readable name for a refresh/connect stage. */
 const char *network_stage_name(NetStage s);
+
+/* Overall weighted progress 0..100 across the whole refresh, or -1 when the
+   operation has ended (failed/cancelled) so the UI can freeze the last value.
+   Only advances on real phase completion or measured within-phase progress;
+   never a timer. */
+int network_overall_percent(void);
 
 /* Format the last-refresh timestamp into buf ("Never" when unset). */
 void network_format_last_refresh(char *buf, int bufsz);
