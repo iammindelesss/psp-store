@@ -82,7 +82,7 @@
 #define IMPORT_BATCH      16    /* records imported per frame (UI thread) */
 #define SHUTDOWN_TRIES    700   /* up to ~35s for a graceful worker exit */
 #define NET_POOL_SIZE     0x20000   /* sceNetInit memory pool (128 KiB) */
-#define APCTL_PROFILE     0         /* APCTL profile index is 0-based; 0 = first saved */
+#define APCTL_PROFILE     1         /* fallback: first netparam config ID (1-based) */
 #define MAX_NET_CONFIGS   16        /* upper bound for saved-config enumeration */
 #define APCTL_STACK       0x8000    /* APCTL internal thread stack (32 KiB) */
 #define APCTL_PRIO        0x20      /* APCTL internal thread priority */
@@ -462,11 +462,12 @@ static void dns_test(const char *url)
 }
 
 /* Enumerate saved network configurations with the utility netparam API and
-   return the APCTL profile index (0-based) of the first saved config, or -1 if
-   none is found. The netparam API numbers configs 1..n, while
-   sceNetApctlConnect() uses a 0-based slot (slot 0 = first saved), so the
-   mapping is apctl_index = config_id - 1. This detects the real saved profile
-   instead of assuming an index. */
+   return the APCTL profile index of the first saved config, or -1 if none is
+   found. The netparam config ID is passed straight to sceNetApctlConnect()
+   (no subtraction): real PSP firmware uses the same numbering for both, as in
+   MapThis and the PSPSDK resolver sample. The scan covers 1..MAX_NET_CONFIGS
+   and does not stop at the first empty slot (configs can be sparse). This
+   detects the real saved profile instead of assuming an index. */
 static int find_first_profile(void)
 {
     int id;
@@ -477,7 +478,7 @@ static int find_first_profile(void)
         netData d;
 
         if (exists != 0) {
-            /* 0x80110601 = no such configuration. */
+            /* 0x80110601 = no such configuration; keep scanning (sparse). */
             diag("profile: config %d absent (r=%08x)", id, (unsigned)exists);
             continue;
         }
@@ -486,12 +487,12 @@ static int find_first_profile(void)
         if (sceUtilityGetNetParam(id, PSP_NETPARAM_SSID, &d) == 0 &&
             d.asString[0] != 0) {
             diag("profile: config %d ssid=%s -> apctl index %d",
-                 id, d.asString, id - 1);
+                 id, d.asString, id);
         } else {
-            diag("profile: config %d exists -> apctl index %d", id, id - 1);
+            diag("profile: config %d exists -> apctl index %d", id, id);
         }
         if (found < 0)
-            found = id - 1;
+            found = id;
     }
     return found;
 }
@@ -524,11 +525,11 @@ static void do_connect(void)
     snprintf(g_msg.status, sizeof g_msg.status, "Connecting to Wi-Fi...");
     msg_end();
 
-    /* Detect the first saved configuration (netparam API) and map it to the
-       0-based APCTL profile slot. If enumeration finds nothing, fall back to
-       the documented first slot (0). The selected index and the real return
-       code are logged; a negative return is reported as a connect failure,
-       never as "no saved profile". */
+    /* Detect the first saved configuration (netparam API) and pass its ID
+       straight to sceNetApctlConnect() (no subtraction). If enumeration finds
+       nothing, fall back to the first config ID (1). The selected index and the
+       real return code are logged; a negative return is reported as a connect
+       failure, never as "no saved profile". */
     profile = find_first_profile();
     if (profile < 0) {
         profile = APCTL_PROFILE;
