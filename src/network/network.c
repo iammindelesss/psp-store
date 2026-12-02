@@ -488,15 +488,51 @@ static void do_connect(void)
     msg_end();
 
     /* Connect using the first saved profile. The SDK connection index is
-       1-based (the official sample passes 1); index 0 is invalid. */
+       1-based (every official sample passes 1 for the first profile); index 0
+       is invalid. There is no reliable saved-profile enumeration API, so the
+       documented index is used directly and the real return code is reported
+       rather than assuming the profile is missing. */
+    diag("connect: using saved profile index %d", APCTL_PROFILE);
     r = sceNetApctlConnect(APCTL_PROFILE);
     diag("connect: sceNetApctlConnect(%d) r=%08x", APCTL_PROFILE, (unsigned)r);
     if (r < 0) {
+        int st = 0;
+        int sr = sceNetApctlGetState(&st);
+
+        diag("connect: connect failed, getstate r=%08x state=%d (%s)",
+             (unsigned)sr, st, apctl_state_name(st));
+
+        /* If the PSP is already associated (e.g. the system connected it),
+           treat the connection as up instead of failing. */
+        if (sr == 0 && st == PSP_NET_APCTL_STATE_GOT_IP) {
+            SceNetApctlInfo info;
+            char ip[16];
+            int got_ip = 0;
+
+            memset(&info, 0, sizeof info);
+            if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
+                snprintf(ip, sizeof ip, "%s", info.ip);
+                diag("connect: already connected ip=%s", ip);
+                got_ip = 1;
+            } else {
+                snprintf(ip, sizeof ip, "?");
+            }
+            msg_begin();
+            g_msg.state = NET_STATE_CONNECTED;
+            g_msg.error = NET_ERR_NONE;
+            g_msg.ip_valid = got_ip;
+            snprintf(g_msg.status, sizeof g_msg.status, "Connected (%s)", ip);
+            msg_end();
+            return;
+        }
+
+        /* Genuine failure: report the exact code. Do NOT report "no saved
+           profile" - that has not been established. */
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
-        g_msg.error = NET_ERR_NO_PROFILE;
+        g_msg.error = NET_ERR_CONNECT_FAILED;
         snprintf(g_msg.status, sizeof g_msg.status,
-                 "sceNetApctlConnect(%d) r=%08x", APCTL_PROFILE, (unsigned)r);
+                 "Connect failed r=%08x", (unsigned)r);
         msg_end();
         return;
     }

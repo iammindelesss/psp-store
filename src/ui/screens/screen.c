@@ -308,6 +308,7 @@ static const char *net_error_name(NetError e)
     case NET_ERR_BAD_RESPONSE:   return "bad response";
     case NET_ERR_CANCELLED:      return "cancelled";
     case NET_ERR_TOO_LARGE:      return "response too large";
+    case NET_ERR_CONNECT_FAILED: return "connect failed";
     default:                     return "error";
     }
 }

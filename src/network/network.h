@@ -39,7 +39,8 @@ typedef enum {
     NET_ERR_HTTP,             /* HTTP transport error */
     NET_ERR_BAD_RESPONSE,     /* non-2xx status or malformed response */
     NET_ERR_CANCELLED,        /* operation cancelled */
-    NET_ERR_TOO_LARGE         /* response exceeded the bounded limit */
+    NET_ERR_TOO_LARGE,        /* response exceeded the bounded limit */
+    NET_ERR_CONNECT_FAILED    /* sceNetApctlConnect returned an error */
 } NetError;
 
 /* Snapshot of the networking state, safe for the UI to read. */
