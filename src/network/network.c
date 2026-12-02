@@ -175,6 +175,29 @@ static void log_mem(const char *where)
          where, (unsigned int)total, (unsigned int)maxb);
 }
 
+/* Log the PSP's current date/time (UTC). An invalid clock (e.g. before the
+   certificate's notBefore, or after notAfter) makes sceSsl reject an
+   otherwise valid chain, so this distinguishes a clock problem from a
+   TLS-version/chain problem. */
+static void log_clock(void)
+{
+    ScePspDateTime dt;
+    time_t t = 0;
+    struct tm *tm;
+
+    if (sceRtcGetCurrentClock(&dt, 0) != 0 || sceRtcGetTime_t(&dt, &t) != 0) {
+        diag("clock: sceRtcGetCurrentClock/GetTime_t FAILED");
+        return;
+    }
+    tm = gmtime(&t);
+    if (tm)
+        diag("clock: %04d-%02d-%02d %02d:%02d:%02d UTC (epoch=%u)",
+             tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+             tm->tm_hour, tm->tm_min, tm->tm_sec, (unsigned int)t);
+    else
+        diag("clock: gmtime failed (epoch=%u)", (unsigned int)t);
+}
+
 /* ---- seqlock message helpers ---- */
 static void msg_begin(void) { g_msg.seq++; }   /* odd = writer active */
 static void msg_end(void)   { g_msg.seq++; }   /* even = stable */
@@ -674,6 +697,7 @@ static void do_refresh(void)
 
     /* Explicit DNS test, separate from the HTTPS request below. */
     dns_test(g_net.source);
+    log_clock();
 
     snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
     r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status);
@@ -810,6 +834,7 @@ void network_init(void)
 
     diag("init: begin switch=%d source=%s", g_net.wlan_switch_on, g_net.source);
     log_mem("start");
+    log_clock();
 
     /* Core modules only (COMMON, INET). HTTP/SSL are deferred to refresh. */
     r = load_core_modules();

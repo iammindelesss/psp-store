@@ -44,6 +44,8 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
         timeout_s = HTTP_DEFAULT_TIMEOUT;
     timeout_us = (unsigned int)timeout_s * 1000000u;
 
+    net_diag("http: GET %s", url);
+
     tmpl = sceHttpCreateTemplate((char *)"PSP-Store/0.5", 1, 0);
     if (tmpl < 0) {
         net_diag("http: sceHttpCreateTemplate FAILED r=%08x", (unsigned)tmpl);
@@ -81,7 +83,9 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
 
     r = sceHttpSendRequest(req, NULL, 0);
     if (r < 0) {
-        net_diag("http: send/TLS FAILED r=%08x", (unsigned)r);
+        int ne = 0;
+        (void)sceHttpGetNetworkErrno(req, &ne);
+        net_diag("http: send/TLS FAILED r=%08x neterrno=%d", (unsigned)r, ne);
         rc = -NET_ERR_HTTP;
         goto cleanup;
     }
