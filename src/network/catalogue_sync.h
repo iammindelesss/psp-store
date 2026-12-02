@@ -31,14 +31,20 @@ typedef struct {
     int http_status;  /* HTTP status code of the last request */
 } SyncStats;
 
+/* Byte-progress callback (worker thread). total is 0 when unknown. */
+typedef void (*SyncProgressFn)(unsigned int downloaded, unsigned int total,
+                               void *ctx);
+
 /* Phase 1: stream the remote catalogue to temp_path.
    On success returns 0 and writes the number of newline-terminated records to
    *retrieved_lines and the HTTP status to *http_status. On any failure the
    temporary file is removed and a negative NET_ERR_* value is returned; the
-   existing catalogue is not touched. */
+   existing catalogue is not touched. prog/prog_ctx (may be NULL) receive byte
+   progress as the body arrives. */
 int catalogue_sync_download(const char *url, const char *temp_path,
                             volatile int *cancel, int *retrieved_lines,
-                            int *http_status);
+                            int *http_status,
+                            SyncProgressFn prog, void *prog_ctx);
 
 /* Phase 2: import up to max_lines records from temp_path into the catalogue,
    appending to *st. Sets *done to 1 once the whole file has been consumed.

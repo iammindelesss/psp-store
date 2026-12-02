@@ -29,6 +29,22 @@ typedef enum {
     NET_STATE_REFRESH_FAILED     /* last refresh failed */
 } NetState;
 
+/* Fine-grained refresh/connect stage, reported to the UI for the progress
+   panel. Only ever advanced forward within one operation; reset on a new
+   refresh/connect. */
+typedef enum {
+    NET_STAGE_IDLE = 0,      /* nothing running */
+    NET_STAGE_CONNECTING,    /* associating with Wi-Fi / acquiring IP */
+    NET_STAGE_HTTPS_INIT,    /* loading/initialising the HTTP(S) stack */
+    NET_STAGE_RESOLVING,     /* resolving the hostname */
+    NET_STAGE_DOWNLOADING,   /* streaming the catalogue body */
+    NET_STAGE_VALIDATING,    /* download complete, records counted */
+    NET_STAGE_IMPORTING,     /* importing records into the catalogue */
+    NET_STAGE_COMPLETED,     /* finished successfully */
+    NET_STAGE_FAILED,        /* finished with an error */
+    NET_STAGE_CANCELLED      /* cancelled by the user */
+} NetStage;
+
 /* Error codes (0 = none). Returned as negative values by the lower layers. */
 typedef enum {
     NET_ERR_NONE = 0,
@@ -58,6 +74,16 @@ typedef struct {
     int          entries_updated;     /* duplicates skipped on last refresh */
     int          entries_rejected;    /* malformed / invalid on last refresh */
     int          catalogue_count;     /* entries currently in the catalogue */
+
+    /* Live progress (UI-owned snapshot; worker publishes download progress via
+       the seqlock, the UI fills import progress itself). A percentage is only
+       shown when prog_total > 0 (download) or prog_records_total > 0 (import);
+       it is never invented. */
+    NetStage     prog_stage;
+    unsigned int prog_downloaded;    /* body bytes received so far */
+    unsigned int prog_total;         /* Content-Length, 0 = unknown */
+    int          prog_records_done;  /* records imported so far */
+    int          prog_records_total; /* total records to import, 0 = unknown */
 } NetStatus;
 
 extern NetStatus g_net;
@@ -77,12 +103,19 @@ void network_poll(void);
 void network_connect(void);     /* connect using saved profile 0 */
 void network_disconnect(void);  /* disconnect, if safely possible */
 void network_refresh(void);     /* refresh the catalogue (connects if needed) */
+void network_cancel(void);      /* request cancellation of the active op */
+
+/* Non-zero while a connect/refresh is active (progress panel + Cancel). */
+int  network_is_active(void);
 
 /* Copy the current snapshot into out. */
 void network_get_status(NetStatus *out);
 
 /* Human-readable name for a state. */
 const char *network_state_name(NetState s);
+
+/* Human-readable name for a refresh/connect stage. */
+const char *network_stage_name(NetStage s);
 
 /* Format the last-refresh timestamp into buf ("Never" when unset). */
 void network_format_last_refresh(char *buf, int bufsz);

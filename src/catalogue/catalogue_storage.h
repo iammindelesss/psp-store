@@ -33,6 +33,7 @@ int  catstore_append(const CatEntry *e);               /* new index, -1 */
 int  catstore_remove(int index);                       /* 0, -1 */
 int  catstore_write_record(int index, const CatEntry *e); /* 0, -1 */
 int  catstore_clear(void);                             /* 0, -1 */
+int  catstore_truncate(int count);                     /* 0, -1 */
 int  catstore_flush(void);                             /* 0, -1 */
 
 /* Record (de)serialisation, shared with the manifest importer. */

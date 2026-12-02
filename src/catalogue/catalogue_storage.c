@@ -413,3 +413,31 @@ int catstore_flush(void)
         return -1;
     return 0;
 }
+
+/* Drop the tail of the store back to count records. Appends only ever add
+   records at the logical end, so rewriting the header with a smaller count
+   restores the catalogue to an earlier state (used to roll back a cancelled
+   import). Bytes left beyond the new end are tolerated by catstore_open and
+   overwritten by the next append. */
+int catstore_truncate(int count)
+{
+    if (!g_open || count < 0 || count > g_count)
+        return -1;
+    if (count == g_count)
+        return 0;
+    if (!g_writable) {
+        fclose(g_fp);
+        g_fp = fopen(g_path, "r+b");
+        if (!g_fp)
+            g_fp = fopen(g_path, "rb");
+        if (!g_fp)
+            return -1;
+        g_writable = 1;
+    }
+    g_count = count;
+    if (write_header(g_fp, (unsigned int)g_count) != 0)
+        return -1;
+    if (fflush(g_fp) != 0)
+        return -1;
+    return 0;
+}

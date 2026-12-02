@@ -30,13 +30,15 @@ extern int sceHttpsGetSslError(int request, int *error, int *detail);
 #define HTTP_DEFAULT_TIMEOUT 30
 
 int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
-             volatile int *cancel, int *http_status)
+             volatile int *cancel, int *http_status,
+             HttpProgressFn prog, void *prog_ctx)
 {
     int tmpl = -1, conn = -1, req = -1;
     int status = 0;
     int rc = 0;
     int r;
     unsigned int total = 0;
+    unsigned int content_len = 0;
     unsigned int timeout_us;
     unsigned char buf[HTTP_CHUNK];
 
@@ -114,6 +116,19 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
         goto cleanup;
     }
 
+    /* Read Content-Length when the server supplies a reliable value. A missing
+       or unknown length (SceULong64 -1 / 0) leaves content_len 0, in which case
+       the UI shows an indeterminate indicator plus the byte count. */
+    {
+        SceULong64 cl = 0;
+        if (sceHttpGetContentLength(req, &cl) == 0 && cl > 0 &&
+            cl <= (SceULong64)HTTP_MAX_BYTES)
+            content_len = (unsigned int)cl;
+    }
+    net_diag("http: content-length=%u", content_len);
+    if (prog)
+        prog(0, content_len, prog_ctx);
+
     for (;;) {
         int n;
 
@@ -142,6 +157,9 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
                 goto cleanup;
             }
         }
+
+        if (prog)
+            prog(total, content_len, prog_ctx);
     }
     net_diag("http: body bytes=%u", total);
 

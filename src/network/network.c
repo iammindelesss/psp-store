@@ -127,6 +127,9 @@ typedef struct {
     int    stage_status;
     int    stage_id;
     int    ip_valid;             /* 1 once an IP address was obtained */
+    NetStage prog_stage;         /* fine-grained stage for the progress panel */
+    unsigned int prog_downloaded;/* body bytes received so far */
+    unsigned int prog_total;     /* Content-Length, 0 = unknown */
 } WorkerMsg;
 static WorkerMsg g_msg;
 
@@ -140,6 +143,7 @@ static int  g_stage_counter;
 static int  g_last_stage_id;
 static uint32_t g_last_applied_seq;
 static SyncStats g_cur_stats;
+static int  g_import_base;       /* catalogue count before the current import */
 
 NetStatus g_net;
 
@@ -214,6 +218,41 @@ static int msg_take(WorkerMsg *out)
     *out = g_msg;
     s2 = g_msg.seq;
     return (s1 == s2) ? 1 : 0;
+}
+
+/* Publish a stage transition plus an optional status line (worker thread).
+   state/error are left unchanged so a refresh stays REFRESHING etc. */
+static void publish_stage(NetStage st, const char *fmt, ...)
+{
+    va_list ap;
+
+    msg_begin();
+    g_msg.prog_stage = st;
+    if (fmt) {
+        va_start(ap, fmt);
+        vsnprintf(g_msg.status, sizeof g_msg.status, fmt, ap);
+        va_end(ap);
+    }
+    msg_end();
+}
+
+/* Download byte-progress callback (worker thread). Publishes at most every
+   32 KiB mid-stream, and always the first (0) and final (downloaded==total)
+   updates, so the UI stays live without seqlock churn. */
+static unsigned int g_last_prog_bytes;
+static void on_download_progress(unsigned int downloaded, unsigned int total,
+                                 void *ctx)
+{
+    (void)ctx;
+    if (downloaded != 0 && downloaded != total &&
+        downloaded < g_last_prog_bytes + 32768u)
+        return;   /* throttled */
+    g_last_prog_bytes = downloaded;
+    msg_begin();
+    g_msg.prog_stage = NET_STAGE_DOWNLOADING;
+    g_msg.prog_downloaded = downloaded;
+    g_msg.prog_total = total;
+    msg_end();
 }
 
 /* ---- helpers (UI thread) ---- */
@@ -536,6 +575,7 @@ static void do_connect(void)
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
         g_msg.error = NET_ERR_SWITCH_OFF;
+        g_msg.prog_stage = NET_STAGE_FAILED;
         snprintf(g_msg.status, sizeof g_msg.status,
                  "Wi-Fi switch is OFF - turn it on");
         msg_end();
@@ -545,6 +585,9 @@ static void do_connect(void)
     msg_begin();
     g_msg.state = NET_STATE_CONNECTING;
     g_msg.error = NET_ERR_NONE;
+    g_msg.prog_stage = NET_STAGE_CONNECTING;
+    g_msg.prog_downloaded = 0;
+    g_msg.prog_total = 0;
     snprintf(g_msg.status, sizeof g_msg.status, "Connecting to Wi-Fi...");
     msg_end();
 
@@ -588,6 +631,7 @@ static void do_connect(void)
             g_msg.state = NET_STATE_CONNECTED;
             g_msg.error = NET_ERR_NONE;
             g_msg.ip_valid = got_ip;
+            g_msg.prog_stage = NET_STAGE_COMPLETED;
             snprintf(g_msg.status, sizeof g_msg.status, "Connected (%s)", ip);
             msg_end();
             return;
@@ -598,6 +642,7 @@ static void do_connect(void)
         msg_begin();
         g_msg.state = NET_STATE_DISCONNECTED;
         g_msg.error = NET_ERR_CONNECT_FAILED;
+        g_msg.prog_stage = NET_STAGE_FAILED;
         snprintf(g_msg.status, sizeof g_msg.status,
                  "Connect failed r=%08x", (unsigned)r);
         msg_end();
@@ -611,6 +656,7 @@ static void do_connect(void)
             msg_begin();
             g_msg.state = NET_STATE_DISCONNECTED;
             g_msg.error = NET_ERR_CANCELLED;
+            g_msg.prog_stage = NET_STAGE_CANCELLED;
             snprintf(g_msg.status, sizeof g_msg.status, "Cancelled");
             msg_end();
             return;
@@ -626,6 +672,7 @@ static void do_connect(void)
             msg_begin();
             g_msg.state = NET_STATE_CONNECTING;
             g_msg.error = NET_ERR_NONE;
+            g_msg.prog_stage = NET_STAGE_CONNECTING;
             snprintf(g_msg.status, sizeof g_msg.status, "Connecting (%s)",
                      apctl_state_name(state));
             msg_end();
@@ -650,6 +697,7 @@ static void do_connect(void)
             g_msg.state = NET_STATE_CONNECTED;
             g_msg.error = NET_ERR_NONE;
             g_msg.ip_valid = got_ip;
+            g_msg.prog_stage = NET_STAGE_COMPLETED;
             snprintf(g_msg.status, sizeof g_msg.status, "Connected (%s)", ip);
             msg_end();
             return;
@@ -662,6 +710,7 @@ static void do_connect(void)
     msg_begin();
     g_msg.state = NET_STATE_DISCONNECTED;
     g_msg.error = NET_ERR_CONNECT_TIMEOUT;
+    g_msg.prog_stage = NET_STAGE_FAILED;
     snprintf(g_msg.status, sizeof g_msg.status,
              "Timeout at %s (state %d)", apctl_state_name(state), state);
     msg_end();
@@ -678,7 +727,10 @@ static void do_refresh(void)
     g_msg.state = NET_STATE_REFRESHING;
     g_msg.error = NET_ERR_NONE;
     g_msg.stage_ready = 0;
-    snprintf(g_msg.status, sizeof g_msg.status, "Refreshing catalogue...");
+    g_msg.prog_stage = NET_STAGE_HTTPS_INIT;
+    g_msg.prog_downloaded = 0;
+    g_msg.prog_total = 0;
+    snprintf(g_msg.status, sizeof g_msg.status, "Initialising HTTPS...");
     msg_end();
 
     /* HTTP/SSL modules are loaded only now (not at start-up) to keep peak
@@ -689,6 +741,7 @@ static void do_refresh(void)
         g_msg.state = NET_STATE_REFRESH_FAILED;
         g_msg.error = NET_ERR_INIT;
         g_msg.stage_ready = 0;
+        g_msg.prog_stage = NET_STAGE_FAILED;
         snprintf(g_msg.status, sizeof g_msg.status,
                  "HTTP/SSL init failed %08x", (unsigned)g_http_err);
         msg_end();
@@ -696,11 +749,15 @@ static void do_refresh(void)
     }
 
     /* Explicit DNS test, separate from the HTTPS request below. */
+    publish_stage(NET_STAGE_RESOLVING, "Resolving hostname...");
     dns_test(g_net.source);
     log_clock();
 
     snprintf(tmp, sizeof tmp, "%s%s", g_base_dir, NET_REFRESH_TMP);
-    r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status);
+    g_last_prog_bytes = 0;
+    publish_stage(NET_STAGE_DOWNLOADING, "Downloading catalogue...");
+    r = catalogue_sync_download(g_net.source, tmp, &g_cancel, &lines, &status,
+                                on_download_progress, NULL);
     diag("refresh: download r=%d http=%d lines=%d", r, status, lines);
 
     if (r != 0) {
@@ -708,21 +765,34 @@ static void do_refresh(void)
         g_msg.state = NET_STATE_REFRESH_FAILED;
         g_msg.error = (NetError)(-r);
         g_msg.stage_ready = 0;
-        snprintf(g_msg.status, sizeof g_msg.status, "Refresh failed (err %d)", -r);
+        if (r == -NET_ERR_CANCELLED) {
+            g_msg.prog_stage = NET_STAGE_CANCELLED;
+            snprintf(g_msg.status, sizeof g_msg.status, "Cancelled");
+            diag("refresh: cancelled during download, temp removed");
+        } else {
+            g_msg.prog_stage = NET_STAGE_FAILED;
+            snprintf(g_msg.status, sizeof g_msg.status,
+                     "Refresh failed (err %d)", -r);
+        }
         msg_end();
         return;
     }
 
+    /* Download complete: the body has been counted/validated structurally.
+       Hand the staged file to the UI thread for the bounded import. */
     msg_begin();
     g_msg.state = NET_STATE_REFRESHING;
     g_msg.error = NET_ERR_NONE;
     g_msg.stage_ready = 1;
     g_msg.stage_id = ++g_stage_counter;
+    g_msg.prog_stage = NET_STAGE_VALIDATING;
     snprintf(g_msg.stage_path, sizeof g_msg.stage_path, "%s", tmp);
     g_msg.stage_lines = lines;
     g_msg.stage_status = status;
-    snprintf(g_msg.status, sizeof g_msg.status, "Catalogue downloaded, importing...");
+    snprintf(g_msg.status, sizeof g_msg.status,
+             "Catalogue downloaded (%d records), importing...", lines);
     msg_end();
+    diag("refresh: staged lines=%d id=%d", lines, g_msg.stage_id);
 }
 
 static int worker_thread(SceSize args, void *argp)
@@ -756,24 +826,48 @@ static void pump_import(void)
 
     if (g_stage_ready && !g_importing) {
         g_importing = 1;
+        g_import_base = catalogue_count();   /* for rollback on cancel */
         memset(&g_cur_stats, 0, sizeof g_cur_stats);
         g_cur_stats.http_status = g_stage_status;
         g_net.state = NET_STATE_REFRESHING;
+        g_net.prog_stage = NET_STAGE_IMPORTING;
+        g_net.prog_records_total = g_stage_lines;   /* 0 = unknown */
+        g_net.prog_records_done = 0;
         set_status("Importing catalogue...");
+        diag("import: begin base=%d total=%d", g_import_base,
+             g_stage_lines);
     }
     if (!g_importing)
         return;
 
     r = catalogue_sync_import(g_stage_path, IMPORT_BATCH, &g_cur_stats,
                               &done, &g_cancel);
+    g_net.prog_records_done = g_cur_stats.retrieved;
+
     if (r != 0) {
         catalogue_sync_close();
         catalogue_sync_remove(g_stage_path);
         g_importing = 0;
         g_stage_ready = 0;
-        g_net.state = NET_STATE_REFRESH_FAILED;
-        g_net.error = (NetError)(-r);
-        set_status("Import failed (err %d)", -r);
+        if (r == -NET_ERR_CANCELLED) {
+            /* Transactional rollback: drop the records appended by this import
+               so a cancelled import never leaves a partial catalogue. */
+            catalogue_truncate(g_import_base);
+            g_net.state = NET_STATE_REFRESH_FAILED;
+            g_net.error = NET_ERR_CANCELLED;
+            g_net.prog_stage = NET_STAGE_CANCELLED;
+            set_status("Cancelled - catalogue unchanged");
+            diag("import: cancelled, rolled back to %d records",
+                 g_import_base);
+        } else {
+            catalogue_truncate(g_import_base);
+            g_net.state = NET_STATE_REFRESH_FAILED;
+            g_net.error = (NetError)(-r);
+            g_net.prog_stage = NET_STAGE_FAILED;
+            set_status("Import failed (err %d)", -r);
+            diag("import: failed r=%d, rolled back to %d records", -r,
+                 g_import_base);
+        }
         return;
     }
 
@@ -788,6 +882,8 @@ static void pump_import(void)
         g_stage_ready = 0;
         g_net.state = NET_STATE_REFRESH_COMPLETE;
         g_net.error = NET_ERR_NONE;
+        g_net.prog_stage = NET_STAGE_COMPLETED;
+        g_net.prog_records_done = g_cur_stats.retrieved;
         g_net.last_refresh_time = now_seconds();
         g_net.last_refresh_valid = 1;
         g_net.catalogue_count = catalogue_count();
@@ -795,6 +891,9 @@ static void pump_import(void)
         set_status("Refresh complete: +%d, %d dup, %d bad",
                    g_cur_stats.added, g_cur_stats.updated,
                    g_cur_stats.rejected);
+        diag("import: complete +%d dup=%d bad=%d count=%d",
+             g_cur_stats.added, g_cur_stats.updated, g_cur_stats.rejected,
+             g_net.catalogue_count);
     }
 }
 
@@ -823,6 +922,8 @@ void network_init(void)
     g_stage_counter = 0;
     g_last_stage_id = 0;
     g_last_applied_seq = 0;
+    g_import_base = 0;
+    g_last_prog_bytes = 0;
 
     g_net.state = NET_STATE_DISCONNECTED;
     g_net.error = NET_ERR_NONE;
@@ -1011,6 +1112,9 @@ void network_poll(void)
         g_net.ip_address_valid =
             (m.state == NET_STATE_CONNECTED) ? m.ip_valid : 0;
         snprintf(g_net.status, sizeof g_net.status, "%s", m.status);
+        g_net.prog_stage = m.prog_stage;
+        g_net.prog_downloaded = m.prog_downloaded;
+        g_net.prog_total = m.prog_total;
         if (m.stage_ready && m.stage_id != g_last_stage_id) {
             g_last_stage_id = m.stage_id;
             g_stage_ready = 1;
@@ -1044,6 +1148,11 @@ void network_connect(void)
     g_cancel = 0;
     g_net.state = NET_STATE_CONNECTING;
     g_net.error = NET_ERR_NONE;
+    g_net.prog_stage = NET_STAGE_CONNECTING;
+    g_net.prog_downloaded = 0;
+    g_net.prog_total = 0;
+    g_net.prog_records_done = 0;
+    g_net.prog_records_total = 0;
     set_status("Starting connection...");
     state_set_status("Starting connection...");
     g_job = 1;
@@ -1095,9 +1204,44 @@ void network_refresh(void)
     g_cancel = 0;
     g_net.state = NET_STATE_REFRESHING;
     g_net.error = NET_ERR_NONE;
+    g_net.prog_stage = NET_STAGE_HTTPS_INIT;
+    g_net.prog_downloaded = 0;
+    g_net.prog_total = 0;
+    g_net.prog_records_done = 0;
+    g_net.prog_records_total = 0;
+    g_last_prog_bytes = 0;
     set_status("Starting refresh...");
     state_set_status("Starting refresh...");
     g_job = 2;
+}
+
+void network_cancel(void)
+{
+    int active = (g_job || g_worker_busy || g_importing || g_stage_ready);
+
+    diag("ui: cancel pressed active=%d job=%d busy=%d imp=%d stage=%d",
+         active, g_job, g_worker_busy, g_importing, g_stage_ready);
+
+    if (!g_inited || g_worker_thid < 0 || !active) {
+        set_status("Nothing to cancel");
+        state_set_status("Nothing to cancel");
+        return;
+    }
+
+    /* The worker/UI observe g_cancel at their next checkpoint, stop reads,
+       close HTTP/TLS, and clean up the staged file. */
+    g_cancel = 1;
+    set_status("Cancelling...");
+    state_set_status("Cancelling...");
+}
+
+int network_is_active(void)
+{
+    if (!g_inited)
+        return 0;
+    return (g_job || g_worker_busy || g_importing || g_stage_ready ||
+            g_net.state == NET_STATE_CONNECTING ||
+            g_net.state == NET_STATE_REFRESHING);
 }
 
 void network_get_status(NetStatus *out)
@@ -1116,5 +1260,22 @@ const char *network_state_name(NetState s)
     case NET_STATE_REFRESH_COMPLETE:return "Complete";
     case NET_STATE_REFRESH_FAILED:  return "Failed";
     default:                        return "Unknown";
+    }
+}
+
+const char *network_stage_name(NetStage s)
+{
+    switch (s) {
+    case NET_STAGE_IDLE:        return "Idle";
+    case NET_STAGE_CONNECTING:  return "Connecting";
+    case NET_STAGE_HTTPS_INIT:  return "Initialising HTTPS";
+    case NET_STAGE_RESOLVING:   return "Resolving hostname";
+    case NET_STAGE_DOWNLOADING: return "Downloading catalogue";
+    case NET_STAGE_VALIDATING:  return "Validating catalogue";
+    case NET_STAGE_IMPORTING:   return "Importing catalogue";
+    case NET_STAGE_COMPLETED:   return "Completed";
+    case NET_STAGE_FAILED:      return "Failed";
+    case NET_STAGE_CANCELLED:   return "Cancelled";
+    default:                    return "Unknown";
     }
 }

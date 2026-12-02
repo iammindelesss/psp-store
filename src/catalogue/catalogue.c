@@ -207,6 +207,17 @@ void catalogue_clear(void)
     page_invalidate();
 }
 
+/* Drop the tail of the catalogue back to count records (transactional rollback
+   for a cancelled import). The page cache is invalidated so subsequent reads
+   reflect the truncated store. */
+int catalogue_truncate(int count)
+{
+    if (catstore_truncate(count) != 0)
+        return -1;
+    page_invalidate();
+    return 0;
+}
+
 int catalogue_set_installed(int index, int installed)
 {
     CatEntry *e = catalogue_get(index);

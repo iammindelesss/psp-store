@@ -52,6 +52,10 @@ static const char *const SETTINGS_ITEMS[SET_ACT_COUNT] = {
 };
 #define NUM_SETTINGS ((int)(sizeof(SETTINGS_ITEMS) / sizeof(SETTINGS_ITEMS[0])))
 
+/* While a connect/refresh is active the Settings screen shows only this row,
+   so Cancel is always selectable with the D-pad and Cross. */
+static const char *const SETTINGS_ACTIVE_ITEMS[1] = { "Cancel refresh" };
+
 /* Upper bound on how many search/filter matches are held for display at once.
    This is a UI batch limit, not a catalogue limit: the store itself is
    unbounded and the Library browses every entry by global index. */
@@ -188,7 +192,7 @@ int screen_item_count(ScreenId id)
         build_results(id);
         return g_res_count;
     case SCR_CATEGORIES: return NUM_CATEGORIES;
-    case SCR_SETTINGS:   return NUM_SETTINGS;
+    case SCR_SETTINGS:   return network_is_active() ? 1 : NUM_SETTINGS;
     default:             return 0;
     }
 }
@@ -210,7 +214,12 @@ void screen_activate(ScreenId id, int sel)
 {
     switch (id) {
     case SCR_CATEGORIES: act_categories(sel); break;
-    case SCR_SETTINGS:   act_settings(sel);   break;
+    case SCR_SETTINGS:
+        if (network_is_active())
+            network_cancel();
+        else
+            act_settings(sel);
+        break;
     case SCR_SEARCH:     do_search();         break;
     case SCR_LIBRARY:
     case SCR_CATEGORY:   build_results(id); act_entry(sel); break;
@@ -354,6 +363,94 @@ static void draw_net_status_panel(void)
     text_draw(x + 12, y + 54, COL_ACCENT, line);
 }
 
+/* Graphical progress bar. percent < 0 draws a moving indeterminate segment
+   (used when no reliable total is known); otherwise it fills to percent. */
+static void draw_progress_bar(int x, int y, int w, int h, int percent, int pulse)
+{
+    prim_rect(x, y, w, h, COL_PANEL_HI);
+    prim_frame(x, y, w, h, 1, COL_ACCENT_DIM);
+
+    if (percent < 0) {
+        int seg = w / 4;
+        int pos;
+        if (seg < 8)
+            seg = 8;
+        pos = (int)(((int)pulse * (w + seg)) / 255) - seg;
+        if (pos < 0)
+            pos = 0;
+        if (pos > w - seg)
+            pos = w - seg;
+        prim_rect(x + pos, y + 1, seg, h - 2, COL_ACCENT);
+    } else {
+        int fill = (w * percent) / 100;
+        if (fill > w)
+            fill = w;
+        if (fill > 1)
+            prim_rect(x + 1, y + 1, fill - 1, h - 2, COL_ACCENT);
+    }
+}
+
+/* Dedicated refresh/connect progress panel: stage, status, bar, bytes/records,
+   percentage (only when a reliable total is known). */
+static void draw_progress_panel(void)
+{
+    char line[128];
+    int x = 20;
+    int y = NAV_HEIGHT + 26;
+    int w = SCR_WIDTH - 40;
+    int h = 108;
+    int pct = -1;                       /* indeterminate by default */
+    int importing = (g_net.prog_stage == NET_STAGE_IMPORTING ||
+                     g_net.prog_stage == NET_STAGE_VALIDATING ||
+                     g_net.prog_stage == NET_STAGE_COMPLETED);
+    unsigned int dl = g_net.prog_downloaded;
+    unsigned int tot = g_net.prog_total;
+
+    prim_round_rect(x, y, w, h, 6, COL_PANEL);
+    prim_rect(x, y, 4, h, COL_ACCENT);
+
+    text_draw(x + 12, y + 8, COL_ACCENT,
+              network_stage_name(g_net.prog_stage));
+
+    snprintf(line, sizeof line, "%s",
+             g_net.status[0] ? g_net.status : "-");
+    text_draw(x + 12, y + 22, COL_TEXT_DIM, line);
+
+    /* Percentage only when a reliable total exists; never invented. */
+    if (importing) {
+        if (g_net.prog_records_total > 0)
+            pct = (g_net.prog_records_done * 100) / g_net.prog_records_total;
+    } else if (tot > 0) {
+        pct = (int)((dl * 100u) / tot);
+    }
+    if (pct > 100)
+        pct = 100;
+
+    draw_progress_bar(x + 12, y + 38, w - 24, 14, pct, g_app.pulse);
+
+    if (importing) {
+        if (g_net.prog_records_total > 0)
+            snprintf(line, sizeof line, "Records %d / %d",
+                     g_net.prog_records_done, g_net.prog_records_total);
+        else
+            snprintf(line, sizeof line, "Records %d", g_net.prog_records_done);
+    } else if (tot > 0) {
+        snprintf(line, sizeof line, "%u / %u bytes", dl, tot);
+    } else {
+        snprintf(line, sizeof line, "%u bytes", dl);
+    }
+    text_draw(x + 12, y + 58, COL_TEXT_DIM, line);
+
+    if (pct >= 0)
+        snprintf(line, sizeof line, "%d%%", pct);
+    else
+        snprintf(line, sizeof line, "Working...");
+    text_draw_right(x + w - 12, y + 58, COL_ACCENT, line);
+
+    text_draw(x + 12, y + 80, COL_TEXT_DIM,
+              "Select Cancel and press X to stop.");
+}
+
 /* ---- Renderer ---- */
 void screen_draw(ScreenId id, int sel, int tab)
 {
@@ -449,9 +546,15 @@ void screen_draw(ScreenId id, int sel, int tab)
 
     case SCR_SETTINGS:
         component_header("Settings");
-        draw_net_status_panel();
-        component_list(SETTINGS_ITEMS, NUM_SETTINGS, sel, g_app.pulse,
-                       20, NAV_HEIGHT + 98, SCR_WIDTH - 40, 16, 6);
+        if (network_is_active()) {
+            draw_progress_panel();
+            component_list(SETTINGS_ACTIVE_ITEMS, 1, sel, g_app.pulse,
+                           20, NAV_HEIGHT + 146, SCR_WIDTH - 40, 20, 1);
+        } else {
+            draw_net_status_panel();
+            component_list(SETTINGS_ITEMS, NUM_SETTINGS, sel, g_app.pulse,
+                           20, NAV_HEIGHT + 98, SCR_WIDTH - 40, 16, 6);
+        }
         break;
 
     case SCR_THEME:

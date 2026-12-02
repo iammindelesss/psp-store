@@ -77,6 +77,7 @@ CatEntry *catalogue_find_by_id(const char *id);
 int       catalogue_add(const CatEntry *entry);   /* index, or -1 */
 int       catalogue_remove(int index);            /* 0, or -1 */
 void      catalogue_clear(void);
+int       catalogue_truncate(int count);          /* 0, or -1 */
 int       catalogue_is_duplicate_id(const char *id);
 int       catalogue_set_installed(int index, int installed);   /* 0, or -1 */
 int       catalogue_set_favourite(int index, int favourite);   /* 0, or -1 */

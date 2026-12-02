@@ -209,7 +209,8 @@ static int on_write(const unsigned char *data, int len, void *vctx)
 
 int catalogue_sync_download(const char *url, const char *temp_path,
                             volatile int *cancel, int *retrieved_lines,
-                            int *http_status)
+                            int *http_status,
+                            SyncProgressFn prog, void *prog_ctx)
 {
     FILE *f;
     DlCtx c;
@@ -228,7 +229,8 @@ int catalogue_sync_download(const char *url, const char *temp_path,
 
     c.f = f;
     c.lines = 0;
-    r = http_get(url, on_write, &c, SYNC_TIMEOUT_S, cancel, http_status);
+    r = http_get(url, on_write, &c, SYNC_TIMEOUT_S, cancel, http_status,
+                 (HttpProgressFn)prog, prog_ctx);
     if (r != 0) {
         fclose(f);
         remove(temp_path);
