@@ -17,6 +17,11 @@
 #include "network/network.h"
 #include "network/http.h"
 
+/* Not declared in the public psphttp.h, but exported by the sceHttp module
+   (NID 0xAB1540D5) and linked from libpsphttp.a (sceHttp_0051.o). Signature
+   per the SDK import stub / community headers. Used only for diagnostics. */
+extern int sceHttpsGetSslError(int request, int *error, int *detail);
+
 /* Hard upper bound on a single response body (8 MiB). The catalogue is far
    smaller than this; the cap keeps memory and time bounded even against a
    misbehaving server. */
@@ -83,9 +88,12 @@ int http_get(const char *url, HttpChunkFn cb, void *ctx, int timeout_s,
 
     r = sceHttpSendRequest(req, NULL, 0);
     if (r < 0) {
-        int ne = 0;
+        int ne = 0, se = 0, sd = 0, sr = -1;
         (void)sceHttpGetNetworkErrno(req, &ne);
-        net_diag("http: send/TLS FAILED r=%08x neterrno=%d", (unsigned)r, ne);
+        sr = sceHttpsGetSslError(req, &se, &sd);
+        net_diag("http: send/TLS FAILED r=%08x neterrno=%d sslerror=%d "
+                 "detail=%d (getsslerror r=%d)",
+                 (unsigned)r, ne, se, sd, sr);
         rc = -NET_ERR_HTTP;
         goto cleanup;
     }
