@@ -10,24 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Probe Mbed TLS availability
-        run: |
-          docker run --rm pspdev/pspdev:latest sh -c '
-            echo "PSPDEV=$PSPDEV";
-            echo "--- all mbed libs ---";
-            ls "$PSPDEV/psp/lib" 2>/dev/null | grep -i mbed || echo NONE;
-            echo "--- key headers ---";
-            for h in ssl.h config.h entropy.h ctr_drbg.h net_sockets.h x509_crt.h; do
-              if [ -f "$PSPDEV/psp/include/mbedtls/$h" ]; then echo "OK $h"; else echo "MISSING $h"; fi;
-            done;
-            echo "--- try pacman install ---";
-            psp-pacman -Sy --noconfirm mbedtls 2>&1 | tail -5 || true;
-            echo "--- after install libs ---";
-            ls "$PSPDEV/psp/lib" 2>/dev/null | grep -i mbed || echo NONE;
-            echo "--- after install headers ---";
-            ls "$PSPDEV/psp/include/mbedtls" 2>/dev/null | head -3 || echo NONE;
-          '
-
       - name: Compile with the PSP toolchain
         run: docker run --rm -v "$PWD":/src -w /src pspdev/pspdev:latest make
 
