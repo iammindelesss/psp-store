@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <psphttp.h>
+
 #include "network/network.h"
 #include "network/http.h"
 #include "network/https_probe.h"
