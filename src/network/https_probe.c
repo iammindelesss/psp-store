@@ -18,14 +18,19 @@
  *   1: IANA example host (modern TLS, public root)
  *   2: DigiCert (DigiCert Global Root; modern TLS)
  *   3: badssl TLS-1.0 endpoint (explicitly accepts TLS 1.0)
- *   4: badssl untrusted-root endpoint (exercises certificate-chain rejection)
- * The badssl endpoints are a well-known public TLS diagnostic service.
+ *   4: badssl TLS-1.1 endpoint (explicitly accepts TLS 1.1)
+ *   5: badssl TLS-1.2 endpoint (explicitly accepts TLS 1.2)
+ *   6: badssl untrusted-root endpoint (exercises certificate-chain rejection)
+ * The badssl endpoints are a well-known public TLS diagnostic service. The
+ * version-specific endpoints map the PSP's exact TLS-version ceiling.
  */
 static const char *const g_probe_urls[] = {
     "https://pspdev.github.io/homebrew/pkgi.txt",
     "https://example.com/",
     "https://www.digicert.com/",
     "https://tls-v1-0.badssl.com/",
+    "https://tls-v1-1.badssl.com/",
+    "https://tls-v1-2.badssl.com/",
     "https://untrusted-root.badssl.com/",
 };
 #define PROBE_COUNT ((int)(sizeof(g_probe_urls) / sizeof(g_probe_urls[0])))
