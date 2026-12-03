@@ -43,6 +43,12 @@ static const char *const g_probe_urls[] = {
 
 typedef struct {
     unsigned long bytes;
+    int send_rc;     /* sceHttpSendRequest return code */
+    int ssl_error;   /* sceHttpsGetSslError error out */
+    int ssl_detail;  /* sceHttpsGetSslError detail out */
+    int getssl_rc;   /* sceHttpsGetSslError return code */
+    int status;      /* HTTP status code (0 if none) */
+    int wrapper_rc;  /* probe_get() return code */
 } ProbeCtx;
 
 /* Not declared in the public psphttp.h, but exported by the sceHttp module
@@ -175,11 +181,18 @@ static int probe_get(const char *url, ProbeCtx *c, int timeout_s,
     }
 
     r = sceHttpSendRequest(req, NULL, 0);
+    if (c)
+        c->send_rc = r;
     if (r < 0) {
         int ne = 0, se = 0, sd = 0, sr = -1;
         (void)sceHttpGetNetworkErrno(req, &ne);
         sr = sceHttpsGetSslError(req, &se, &sd);
-        net_diag("probe: send/TLS FAILED r=%08x neterrno=%d sslerror=%d "
+        if (c) {
+            c->ssl_error = se;
+            c->ssl_detail = sd;
+            c->getssl_rc = sr;
+        }
+        net_diag("probe: send/TLS FAILED send=%08x neterrno=%d sslerror=%d "
                  "detail=%d (getsslerror r=%d)",
                  (unsigned)r, ne, se, sd, sr);
         rc = -1;
@@ -192,6 +205,8 @@ static int probe_get(const char *url, ProbeCtx *c, int timeout_s,
         rc = -1;
         goto cleanup;
     }
+    if (c)
+        c->status = status;
     if (http_status)
         *http_status = status;
     net_diag("probe: status=%d", status);
@@ -253,9 +268,17 @@ int https_probe_run(volatile int *cancel)
         network_dns_check(g_probe_urls[i]);
 
         c.bytes = 0;
+        c.send_rc = 0;
+        c.ssl_error = 0;
+        c.ssl_detail = 0;
+        c.getssl_rc = 0;
+        c.status = 0;
         r = probe_get(g_probe_urls[i], &c, 15, cancel, &status);
-        net_diag("probe: [%d] result r=%d http_status=%d body_bytes=%lu",
-                 i, r, status, c.bytes);
+        c.wrapper_rc = r;
+        net_diag("probe: [%d] wrapper=%d send=%08x sslerror=%d detail=%d "
+                 "getssl_rc=%d http_status=%d body_bytes=%lu",
+                 i, c.wrapper_rc, (unsigned)c.send_rc, c.ssl_error,
+                 c.ssl_detail, c.getssl_rc, c.status, c.bytes);
     }
 
     net_diag("probe: ===== HTTPS diagnostic end =====");
