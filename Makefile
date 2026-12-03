@@ -14,6 +14,7 @@ OBJS = src/main.o \
        src/network/network.o \
        src/network/http.o \
        src/network/catalogue_sync.o \
+       src/network/https_probe.o \
        src/ui/navigation.o \
        src/ui/components.o \
        src/ui/screens/screen.o

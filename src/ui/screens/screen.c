@@ -39,13 +39,10 @@ typedef enum {
     SET_ACT_IMPORT,
     SET_ACT_ABOUT,
     SET_ACT_THEMES,
+    SET_ACT_PROBE,      /* TEMPORARY diagnostic */
     SET_ACT_COUNT
 } SettingsAction;
 
-/* Settings rows. The first SET_ACT_COUNT are the normal options; a trailing
-   Cancel row is appended (and selectable) only while an operation is active.
-   Cancel is a separate button below the other options, never inside the bottom
-   progress display. */
 #define NUM_SETTINGS  SET_ACT_COUNT
 static const char *const SETTINGS_ITEMS_ALL[SET_ACT_COUNT + 1] = {
     "Connect to Wi-Fi",
@@ -54,6 +51,7 @@ static const char *const SETTINGS_ITEMS_ALL[SET_ACT_COUNT + 1] = {
     "Import catalogue",
     "About PSP Store",
     "Themes",
+    "HTTPS Diagnostic (temporary)",
     "Cancel"
 };
 
@@ -153,6 +151,7 @@ static void act_settings(int sel)
     case SET_ACT_IMPORT:     do_import();          break;
     case SET_ACT_ABOUT:      nav_push(SCR_ABOUT);  break;
     case SET_ACT_THEMES:     nav_push(SCR_THEME);  break;
+    case SET_ACT_PROBE:      network_probe();      break;  /* TEMPORARY */
     default:                                     break;
     }
 }
@@ -548,7 +547,7 @@ void screen_draw(ScreenId id, int sel, int tab)
         component_header("Settings");
         draw_net_status_panel();
         component_list(SETTINGS_ITEMS_ALL, count, sel, g_app.pulse,
-                       20, NAV_HEIGHT + 80, SCR_WIDTH - 40, 14, 7);
+                       20, NAV_HEIGHT + 78, SCR_WIDTH - 40, 13, 8);
         if (g_net.prog_stage != NET_STAGE_IDLE)
             draw_progress_strip();
         break;

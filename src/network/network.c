@@ -69,6 +69,7 @@
 #include "network/network.h"
 #include "network/http.h"
 #include "network/catalogue_sync.h"
+#include "network/https_probe.h"
 
 #define NET_CONFIG_FILE   "net.cfg"
 #define NET_LOG_FILE      "net.log"
@@ -523,6 +524,12 @@ static void dns_test(const char *url)
     sceNetResolverDelete(rid);
 }
 
+/* TEMPORARY (diagnostic): explicit DNS lookup + log for the HTTPS probe. */
+void network_dns_check(const char *url)
+{
+    dns_test(url);
+}
+
 /* Enumerate saved network configurations with the utility netparam API and
    return the APCTL profile index of the first saved config, or -1 if none is
    found. The netparam config ID is passed straight to sceNetApctlConnect()
@@ -887,6 +894,15 @@ static int worker_thread(SceSize args, void *argp)
                 do_connect();
             else if (job == 2)
                 do_refresh();
+            else if (job == 3) {
+                diag("probe: worker begin");
+                if (ensure_http_stack() != 0)
+                    diag("probe: http stack unavailable %08x",
+                         (unsigned)g_http_err);
+                else
+                    https_probe_run(&g_cancel);
+                diag("probe: worker end");
+            }
             g_worker_busy = 0;
         } else {
             sceKernelDelayThread(50 * 1000);   /* idle poll, 50ms */
@@ -1295,6 +1311,28 @@ void network_refresh(void)
     set_status("Starting refresh...");
     state_set_status("Starting refresh...");
     g_job = 2;
+}
+
+/* TEMPORARY (diagnostic): run the HTTPS probe on the worker thread. */
+void network_probe(void)
+{
+    diag("ui: probe pressed inited=%d thid=%d job=%d busy=%d", g_inited,
+         g_worker_thid, g_job, g_worker_busy);
+
+    if (!g_inited || g_worker_thid < 0) {
+        state_set_status("Network unavailable");
+        return;
+    }
+    if (g_job || g_worker_busy || g_importing || g_stage_ready) {
+        set_status("Busy - a network operation is running");
+        state_set_status("Busy");
+        return;
+    }
+
+    g_cancel = 0;
+    set_status("Running HTTPS diagnostic...");
+    state_set_status("Running HTTPS diagnostic...");
+    g_job = 3;
 }
 
 void network_cancel(void)

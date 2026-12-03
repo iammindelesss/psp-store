@@ -108,6 +108,9 @@ void network_disconnect(void);  /* disconnect, if safely possible */
 void network_refresh(void);     /* refresh the catalogue (connects if needed) */
 void network_cancel(void);      /* request cancellation of the active op */
 
+/* TEMPORARY (diagnostic): run the HTTPS endpoint probe (logs to net.log). */
+void network_probe(void);
+
 /* Non-zero while a connect/refresh is active (progress panel + Cancel). */
 int  network_is_active(void);
 
@@ -133,5 +136,9 @@ void network_format_last_refresh(char *buf, int bufsz);
    layer to record each stage (DNS/connect, TLS/send, HTTP status) so a
    refresh failure can be attributed to the right layer. */
 void net_diag(const char *fmt, ...);
+
+/* TEMPORARY (diagnostic): run an explicit DNS lookup for the host in url and
+   log the result. Used by the HTTPS probe. */
+void network_dns_check(const char *url);
 
 #endif /* PSPSTORE_NETWORK_H */
