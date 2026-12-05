@@ -20,7 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <pspio.h>
 #include <sys/stat.h>
 
 #include "catalogue/catalogue.h"
