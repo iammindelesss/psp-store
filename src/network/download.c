@@ -36,9 +36,6 @@
 /* Chunk size for writing downloaded data. */
 #define DL_CHUNK 1024
 
-/* Hard cap on a single download (256 MiB) - safety for PSP homebrew. */
-#define DL_MAX_BYTES (256u * 1024u * 1024u)
-
 static DlEntry g_dls[MAX_DOWNLOADS];
 static int     g_dl_count = 0;
 static int     g_dl_current = -1;   /* index of download being processed */
@@ -59,74 +56,6 @@ static int dl_ci_equal(const char *a, const char *b)
     return *a == 0 && *b == 0;
 }
 
-/* Find a download index by entry id. Returns -1 if not found. */
-static int dl_find_by_id(const char *entry_id)
-{
-    int i;
-    for (i = 0; i < g_dl_count; i++) {
-        if (g_dls[i].id[0] != 0 && dl_ci_equal(g_dls[i].id, entry_id))
-            return i;
-    }
-    return -1;
-}
-
-/* Extract the file extension from a URL (including the dot). Writes to out
-   (must be at least 8 bytes). */
-static void dl_url_ext(const char *url, char *out, int outsz)
-{
-    const char *dot = NULL;
-    const char *p;
-    const char *last_slash = NULL;
-
-    out[0] = 0;
-    if (!url)
-        return;
-
-    for (p = url; *p; p++) {
-        if (*p == '/')
-            last_slash = p;
-        else if (*p == '.' && (last_slash == NULL || p > last_slash))
-            dot = p;
-    }
-
-    if (dot) {
-        int n = 0;
-        p = dot;
-        while (*p && n < outsz - 1) {
-            out[n++] = *p++;
-        }
-        out[n] = 0;
-    }
-}
-
-/* Build a safe filesystem name from the entry id and URL extension. */
-static void dl_build_name(const char *entry_id, const char *url,
-                          char *out, int outsz)
-{
-    char ext[8] = "";
-    const char *src = entry_id;
-    char *dst = out;
-    int n = 0;
-    int i;
-
-    dl_url_ext(url, ext, sizeof ext);
-
-    /* Copy only safe characters from the id. */
-    for (i = 0; src[i] && n < outsz - (int)sizeof ext - 1; i++) {
-        char c = src[i];
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
-            dst[n++] = c;
-        }
-    }
-    /* Append extension. */
-    for (i = 0; ext[i] && n < outsz - 1; i++) {
-        dst[n++] = ext[i];
-    }
-    dst[n] = 0;
-}
-
-/* Ensure the downloads directory exists. */
 static int dl_ensure_dir(void)
 {
     char path[DL_PATH_MAX];
@@ -190,7 +119,7 @@ static void dl_prog_cb(unsigned int downloaded, unsigned int total, void *vctx)
 }
 
 /* Perform one download (worker thread). */
-static void do_download(void)
+void do_download(void)
 {
     DlEntry *dl;
     int status = 0;
@@ -218,14 +147,14 @@ static void do_download(void)
             fclose(f);
     }
 
-    diag("download: start id=%s url=%s", dl->id, dl->url);
+    net_diag("download: start id=%s url=%s", dl->id, dl->url);
 
-    r = http_get(dl->url, dl_write_cb, dl, 60, &g_cancel, &status,
+    r = http_get(dl->url, dl_write_cb, dl, 60, network_cancel_ptr(), &status,
                  dl_prog_cb, dl);
     dl->http_status = status;
 
     if (r != 0) {
-        if (r == -NET_ERR_CANCELLED || g_cancel) {
+        if (r == -NET_ERR_CANCELLED || network_cancel_get()) {
             dl->state = DL_STATE_CANCELLED;
             snprintf(dl->error, sizeof dl->error, "Cancelled");
         } else {
@@ -234,7 +163,7 @@ static void do_download(void)
                      "download failed (err %d, http %d)", -r, status);
         }
         remove(dl->tmp_path);
-        diag("download: %s id=%s r=%d http=%d",
+        net_diag("download: %s id=%s r=%d http=%d",
              dl->state == DL_STATE_CANCELLED ? "cancelled" : "failed",
              dl->id, -r, status);
         g_dl_current = -1;
@@ -245,7 +174,7 @@ static void do_download(void)
        serving (see companion/README.md for the integrity model). */
     dl->state = DL_STATE_VALIDATING;
     dl->checksum_validated = 1;
-    diag("download: validating id=%s", dl->id);
+    net_diag("download: validating id=%s", dl->id);
 
     /* Move temp file to final location. */
     if (rename(dl->tmp_path, dl->path) != 0) {
@@ -267,11 +196,11 @@ static void do_download(void)
 
     if (dl_file_exists(dl->path)) {
         dl->state = DL_STATE_COMPLETED;
-        diag("download: completed id=%s path=%s", dl->id, dl->path);
+        net_diag("download: completed id=%s path=%s", dl->id, dl->path);
     } else {
         dl->state = DL_STATE_FAILED;
         snprintf(dl->error, sizeof dl->error, "failed to save file");
-        diag("download: save failed id=%s", dl->id);
+        net_diag("download: save failed id=%s", dl->id);
     }
 
     g_dl_current = -1;
@@ -351,10 +280,10 @@ int dl_add(const char *entry_id, const char *title, const char *url,
        after the current one completes. */
     if (g_dl_current < 0) {
         g_dl_current = free_slot;
-        g_job = 4;   /* download job */
+        network_job_set(4);   /* download job */
     }
 
-    diag("download: queued id=%s idx=%d", dl->id, free_slot);
+    net_diag("download: queued id=%s idx=%d", dl->id, free_slot);
     return free_slot;
 }
 
@@ -383,13 +312,13 @@ int dl_cancel(int index)
 
     dl->state = DL_STATE_CANCELLED;
     snprintf(dl->error, sizeof dl->error, "Cancelled");
-    g_cancel = 1;
+    network_cancel_set(1);
 
     if (g_dl_current == index)
         g_dl_current = -1;
 
     remove(dl->tmp_path);
-    diag("download: cancelled id=%s idx=%d", dl->id, index);
+    net_diag("download: cancelled id=%s idx=%d", dl->id, index);
     return 0;
 }
 
@@ -404,9 +333,9 @@ void dl_cancel_all(void)
             remove(g_dls[i].tmp_path);
         }
     }
-    g_cancel = 1;
+    network_cancel_set(1);
     g_dl_current = -1;
-    diag("download: cancelled all");
+    net_diag("download: cancelled all");
 }
 
 int dl_is_active(void)
@@ -440,7 +369,7 @@ void dl_pump(void)
         for (i = 0; i < g_dl_count; i++) {
             if (g_dls[i].state == DL_STATE_QUEUED) {
                 g_dl_current = i;
-                g_job = 4;   /* download job */
+                network_job_set(4);   /* download job */
                 break;
             }
         }

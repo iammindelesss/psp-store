@@ -181,10 +181,7 @@ static void do_import(void)
 
 /* ---- Downloads ---- */
 
-static int g_dl_sel = 0;
-
 /* Title provider for the Downloads list. Shows title, state and progress. */
-static int g_dl_list_valid = 0;
 static int g_dl_list_idx[UI_MAX_RESULTS];
 
 static void build_download_results(void)
@@ -193,7 +190,6 @@ static void build_download_results(void)
     for (i = 0; i < dl_count() && n < UI_MAX_RESULTS; i++) {
         g_dl_list_idx[n++] = i;
     }
-    g_dl_list_valid = 1;
 }
 
 static const char *dl_title(int slot, void *ctx)
@@ -230,7 +226,6 @@ static void act_entry_download(void)
     CatEntry *e;
     char url[256];
     char path[DL_PATH_MAX];
-    char name[DL_PATH_MAX];
 
     e = catalogue_get(g_app.param);
     if (!e || e->download_url[0] == 0) {
@@ -647,7 +642,7 @@ void screen_draw(ScreenId id, int sel, int tab)
         component_header("Downloads");
         build_download_results();
         if (dl_count() > 0) {
-            component_list_source(dl_title, (void *)0, dl_count(), g_dl_sel,
+            component_list_source(dl_title, (void *)0, dl_count(), sel,
                                   g_app.pulse, 20, NAV_HEIGHT + 26,
                                   SCR_WIDTH - 40, 18, 8);
         } else {

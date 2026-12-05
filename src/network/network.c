@@ -1490,3 +1490,28 @@ int network_overall_percent(void)
         frac = 0;
     return base + (weight * frac) / 100;
 }
+
+int network_job_get(void)
+{
+    return g_job;
+}
+
+void network_job_set(int job)
+{
+    g_job = job;
+}
+
+int network_cancel_get(void)
+{
+    return g_cancel;
+}
+
+void network_cancel_set(int val)
+{
+    g_cancel = val;
+}
+
+int *network_cancel_ptr(void)
+{
+    return &g_cancel;
+}

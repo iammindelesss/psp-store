@@ -19,6 +19,7 @@
 typedef enum {
     DL_STATE_QUEUED = 0,       /* waiting to start */
     DL_STATE_DOWNLOADING,      /* receiving bytes from companion */
+    DL_STATE_VALIDATING,       /* download complete, awaiting save */
     DL_STATE_COMPLETED,        /* file saved to Memory Stick */
     DL_STATE_FAILED,           /* download or save failed */
     DL_STATE_CANCELLED,        /* cancelled by the user */

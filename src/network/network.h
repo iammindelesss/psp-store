@@ -143,6 +143,13 @@ void network_format_last_refresh(char *buf, int bufsz);
    refresh failure can be attributed to the right layer. */
 void net_diag(const char *fmt, ...);
 
+/* Accessors for worker-thread flags used by the download manager. */
+int  network_job_get(void);
+void network_job_set(int job);
+int  network_cancel_get(void);
+void network_cancel_set(int val);
+int *network_cancel_ptr(void);
+
 /* TEMPORARY (diagnostic): run an explicit DNS lookup for the host in url and
    log the result. Used by the HTTPS probe. */
 void network_dns_check(const char *url);
