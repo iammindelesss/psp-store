@@ -19,6 +19,7 @@
 #include "input/keyboard.h"
 #include "network/network.h"
 #include "network/companion.h"
+#include "network/download.h"
 #include "ui/components.h"
 #include "ui/navigation.h"
 #include "ui/screen.h"
@@ -178,6 +179,84 @@ static void do_import(void)
                      st.imported, st.duplicates, st.rejected);
 }
 
+/* ---- Downloads ---- */
+
+static int g_dl_sel = 0;
+
+/* Title provider for the Downloads list. Shows title, state and progress. */
+static int g_dl_list_valid = 0;
+static int g_dl_list_idx[UI_MAX_RESULTS];
+
+static void build_download_results(void)
+{
+    int i, n = 0;
+    for (i = 0; i < dl_count() && n < UI_MAX_RESULTS; i++) {
+        g_dl_list_idx[n++] = i;
+    }
+    g_dl_list_valid = 1;
+}
+
+static const char *dl_title(int slot, void *ctx)
+{
+    int idx = g_dl_list_idx[slot];
+    DlEntry *dl = dl_get(idx);
+    static char buf[128];
+    const char *state_name;
+
+    if (!dl)
+        return "";
+
+    switch (dl->state) {
+    case DL_STATE_QUEUED:     state_name = "Queued";     break;
+    case DL_STATE_DOWNLOADING:state_name = "Downloading";break;
+    case DL_STATE_COMPLETED:  state_name = "Completed";  break;
+    case DL_STATE_FAILED:     state_name = "Failed";     break;
+    case DL_STATE_CANCELLED:  state_name = "Cancelled";  break;
+    default:                  state_name = "Unknown";    break;
+    }
+
+    if (dl->state == DL_STATE_DOWNLOADING && dl->total_bytes > 0) {
+        int pct = (int)((dl->bytes_downloaded * 100u) / dl->total_bytes);
+        snprintf(buf, sizeof buf, "%s - %s (%d%%)",
+                 dl->title, state_name, pct);
+    } else {
+        snprintf(buf, sizeof buf, "%s - %s", dl->title, state_name);
+    }
+    return buf;
+}
+
+static void act_entry_download(void)
+{
+    CatEntry *e;
+    char url[256];
+    char path[DL_PATH_MAX];
+    char name[DL_PATH_MAX];
+
+    e = catalogue_get(g_app.param);
+    if (!e || e->download_url[0] == 0) {
+        state_set_status("No download URL");
+        return;
+    }
+
+    if (!companion_is_enabled()) {
+        state_set_status("Enable PC Companion first");
+        return;
+    }
+
+    if (companion_download_url(e->id, url, sizeof url) != 0) {
+        state_set_status("Companion IP not set");
+        return;
+    }
+
+    snprintf(path, sizeof path, "%s%s", dl_downloads_dir(), e->id);
+
+    if (dl_add(e->id, e->title, url, path, "", "") >= 0) {
+        state_set_status("Download queued: %s", e->title);
+    } else {
+        state_set_status("Download queue full");
+    }
+}
+
 static void act_settings(int sel)
 {
     switch (sel) {
@@ -252,6 +331,9 @@ int screen_item_count(ScreenId id)
     case SCR_CATEGORIES: return NUM_CATEGORIES;
     case SCR_SETTINGS:
         return NUM_SETTINGS + (network_is_active() ? 1 : 0);
+    case SCR_DOWNLOADS:
+        build_download_results();
+        return dl_count();
     default:             return 0;
     }
 }
@@ -282,6 +364,14 @@ void screen_activate(ScreenId id, int sel)
     case SCR_SEARCH:     do_search();         break;
     case SCR_LIBRARY:
     case SCR_CATEGORY:   build_results(id); act_entry(sel); break;
+    case SCR_ENTRY:      act_entry_download(); break;
+    case SCR_DOWNLOADS: {
+        DlEntry *dl = dl_get(sel);
+        if (dl && (dl->state == DL_STATE_QUEUED ||
+                   dl->state == DL_STATE_DOWNLOADING))
+            dl_cancel(sel);
+        break;
+    }
     default:                                 break;
     }
 }
@@ -297,6 +387,9 @@ static const char *hint_for(ScreenId id)
     case SCR_CATEGORY:
         return "Up/Down Select   X Open   O Back   L/R Tabs";
     case SCR_ENTRY:
+        return "X Download   O Back   L/R Tabs";
+    case SCR_DOWNLOADS:
+        return "Up/Down Select   X Cancel   O Back   L/R Tabs";
     case SCR_THEME:
     case SCR_ABOUT:
         return "O Back   L/R Tabs";
@@ -550,12 +643,20 @@ void screen_draw(ScreenId id, int sel, int tab)
                                   "");
         break;
 
-    case SCR_DOWNLOADS:
+    case SCR_DOWNLOADS: {
         component_header("Downloads");
-        component_empty_state("No downloads",
-                              "Your download queue appears here.",
-                              "Downloads arrive in a later milestone");
+        build_download_results();
+        if (dl_count() > 0) {
+            component_list_source(dl_title, (void *)0, dl_count(), g_dl_sel,
+                                  g_app.pulse, 20, NAV_HEIGHT + 26,
+                                  SCR_WIDTH - 40, 18, 8);
+        } else {
+            component_empty_state("No downloads",
+                                  "Your download queue appears here.",
+                                  "Download from an entry detail screen");
+        }
         break;
+    }
 
     case SCR_CATEGORIES:
         component_header("Categories");

@@ -583,12 +583,19 @@ class CompanionHandler(BaseHTTPRequestHandler):
                 return
 
             # Stream the validated file to the PSP.
+            # Add headers so the PSP knows what checksum validation was
+            # performed (and can report it honestly).
+            algo, expected_hex = detect_hash_algo(info.checksum)
             try:
                 file_size = os.path.getsize(info.temp_path)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(file_size))
                 self.send_header("X-PSPStore-Entry-Id", info.entry_id)
+                if algo:
+                    self.send_header("X-PSPStore-Checksum-Algo", algo)
+                    self.send_header("X-PSPStore-Checksum", expected_hex)
+                self.send_header("X-PSPStore-Checksum-Validated", "1")
                 self.end_headers()
 
                 with open(info.temp_path, "rb") as f:

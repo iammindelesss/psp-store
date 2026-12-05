@@ -101,8 +101,11 @@ All endpoints are relative to `http://<pc-ip>:8080/api/`.
 | GET | `/status` | Connection status, entry count, last refresh |
 | POST | `/refresh` | Fetch catalogue from official source via verified HTTPS |
 | GET | `/catalogue?offset=0&limit=100` | Paginated catalogue entries (JSON) |
+| GET | `/download?id=<id>` | Stream a catalogue entry file (checksum-validated proxy) |
+| GET | `/download-status?id=<id>` | Download progress |
+| POST | `/cancel?id=<id>` | Cancel active download |
 
-Download endpoints are added in Milestone 2.
+Download endpoints are part of Milestone 2.
 
 ## Logs
 

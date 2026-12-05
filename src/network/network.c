@@ -70,6 +70,7 @@
 #include "network/http.h"
 #include "network/catalogue_sync.h"
 #include "network/companion.h"
+#include "network/download.h"
 #include "network/https_probe.h"
 
 #define NET_CONFIG_FILE   "net.cfg"
@@ -902,6 +903,14 @@ static int worker_thread(SceSize args, void *argp)
                 else
                     https_probe_run(&g_cancel);
                 diag("probe: worker end");
+            } else if (job == 4) {
+                diag("download: worker begin");
+                if (ensure_http_stack() != 0)
+                    diag("download: http stack unavailable %08x",
+                         (unsigned)g_http_err);
+                else
+                    do_download();
+                diag("download: worker end");
             }
             g_worker_busy = 0;
         } else {
@@ -1020,6 +1029,7 @@ void network_init(void)
     g_last_prog_bytes = 0;
 
     companion_init();
+    dl_init();
 
     g_net.state = NET_STATE_DISCONNECTED;
     g_net.error = NET_ERR_NONE;
@@ -1133,6 +1143,7 @@ void network_shutdown(void)
     g_worker_run = 0;
 
     companion_shutdown();
+    dl_shutdown();
 
     catalogue_sync_close();
     if (g_stage_path[0]) {
@@ -1234,6 +1245,7 @@ void network_poll(void)
     }
 
     pump_import();
+    dl_pump();
 }
 
 void network_connect(void)
