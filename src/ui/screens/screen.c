@@ -18,6 +18,7 @@
 #include "graphics/text.h"
 #include "input/keyboard.h"
 #include "network/network.h"
+#include "network/companion.h"
 #include "ui/components.h"
 #include "ui/navigation.h"
 #include "ui/screen.h"
@@ -39,21 +40,56 @@ typedef enum {
     SET_ACT_IMPORT,
     SET_ACT_ABOUT,
     SET_ACT_THEMES,
-    SET_ACT_PROBE,      /* TEMPORARY diagnostic */
+    SET_ACT_COMPANION_TOGGLE,   /* Use PC Companion: On/Off */
+    SET_ACT_COMPANION_IP,       /* Companion IP: 192.168.1.x */
+    SET_ACT_PROBE,              /* TEMPORARY diagnostic */
     SET_ACT_COUNT
 } SettingsAction;
 
 #define NUM_SETTINGS  SET_ACT_COUNT
-static const char *const SETTINGS_ITEMS_ALL[SET_ACT_COUNT + 1] = {
-    "Connect to Wi-Fi",
-    "Disconnect",
-    "Refresh Catalogue",
-    "Import catalogue",
-    "About PSP Store",
-    "Themes",
-    "HTTPS Diagnostic (temporary)",
-    "Cancel"
-};
+
+/* Settings rows, built dynamically so companion rows show live status.
+   g_settings_items is an array of pointers into g_settings_bufs, because
+   component_list() expects const char *const * (array of pointers), not a
+   2D char array (different memory layout). */
+static char g_settings_bufs[SET_ACT_COUNT + 1][96];
+static const char *g_settings_items[SET_ACT_COUNT + 1];
+
+static void build_settings_items(void)
+{
+    int i = 0;
+    char ip_buf[64];
+
+    /* Wire each item pointer to its buffer. */
+    for (int j = 0; j <= SET_ACT_COUNT; j++)
+        g_settings_items[j] = g_settings_bufs[j];
+
+    snprintf(g_settings_bufs[i], 96, "Connect to Wi-Fi"); i++;
+    snprintf(g_settings_bufs[i], 96, "Disconnect"); i++;
+    snprintf(g_settings_bufs[i], 96, "Refresh Catalogue"); i++;
+    snprintf(g_settings_bufs[i], 96, "Import catalogue"); i++;
+    snprintf(g_settings_bufs[i], 96, "About PSP Store"); i++;
+    snprintf(g_settings_bufs[i], 96, "Themes"); i++;
+
+    companion_get_ip(ip_buf, sizeof ip_buf);
+    if (companion_is_enabled()) {
+        snprintf(g_settings_bufs[i], 96,
+                 "Use PC Companion: On (%s)", ip_buf[0] ? ip_buf : "not set");
+    } else {
+        snprintf(g_settings_bufs[i], 96, "Use PC Companion: Off");
+    }
+    i++;
+    snprintf(g_settings_bufs[i], 96,
+             "Companion IP: %s", ip_buf[0] ? ip_buf : "not set");
+    i++;
+
+    /* probe is last among the real options */
+    snprintf(g_settings_bufs[i], 96, "HTTPS Diagnostic (temporary)");
+    i++;
+
+    /* i == SET_ACT_COUNT here: "Cancel" slot, shown only while an op is active */
+    snprintf(g_settings_bufs[i], 96, "Cancel");
+}
 
 /* Upper bound on how many search/filter matches are held for display at once.
    This is a UI batch limit, not a catalogue limit: the store itself is
@@ -151,6 +187,28 @@ static void act_settings(int sel)
     case SET_ACT_IMPORT:     do_import();          break;
     case SET_ACT_ABOUT:      nav_push(SCR_ABOUT);  break;
     case SET_ACT_THEMES:     nav_push(SCR_THEME);  break;
+    case SET_ACT_COMPANION_TOGGLE:
+        companion_set_enabled(!companion_is_enabled());
+        {
+            char source[256];
+            if (companion_source_url(source, sizeof source) == 0)
+                network_set_source(source);
+        }
+        screen_invalidate();
+        break;
+    case SET_ACT_COMPANION_IP: {
+        char ip_buf[64];
+        companion_get_ip(ip_buf, sizeof ip_buf);
+        if (keyboard_open_text("Companion PC IP address",
+                               ip_buf, sizeof ip_buf)) {
+            companion_set_ip(ip_buf);
+            char source[256];
+            if (companion_source_url(source, sizeof source) == 0)
+                network_set_source(source);
+        }
+        screen_invalidate();
+        break;
+    }
     case SET_ACT_PROBE:      network_probe();      break;  /* TEMPORARY */
     default:                                     break;
     }
@@ -546,8 +604,9 @@ void screen_draw(ScreenId id, int sel, int tab)
         int count = screen_item_count(SCR_SETTINGS);
         component_header("Settings");
         draw_net_status_panel();
-        component_list(SETTINGS_ITEMS_ALL, count, sel, g_app.pulse,
-                       20, NAV_HEIGHT + 78, SCR_WIDTH - 40, 13, 8);
+        build_settings_items();
+        component_list((const char *const *)g_settings_items, count, sel,
+                       g_app.pulse, 20, NAV_HEIGHT + 78, SCR_WIDTH - 40, 13, 8);
         if (g_net.prog_stage != NET_STAGE_IDLE)
             draw_progress_strip();
         break;

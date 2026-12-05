@@ -69,12 +69,12 @@
 #include "network/network.h"
 #include "network/http.h"
 #include "network/catalogue_sync.h"
+#include "network/companion.h"
 #include "network/https_probe.h"
 
 #define NET_CONFIG_FILE   "net.cfg"
 #define NET_LOG_FILE      "net.log"
 #define NET_REFRESH_TMP   "catalogue.refresh"
-#define DEFAULT_SOURCE    "https://pspdev.github.io/homebrew/pkgi.txt"
 
 #define CONNECT_POLLS     600   /* 600 * 50ms = 30s association timeout */
 #define CONNECT_POLL_US   (50 * 1000)
@@ -1019,6 +1019,8 @@ void network_init(void)
     g_import_base = 0;
     g_last_prog_bytes = 0;
 
+    companion_init();
+
     g_net.state = NET_STATE_DISCONNECTED;
     g_net.error = NET_ERR_NONE;
     g_net.wlan_switch_on = sceWlanGetSwitchState() ? 1 : 0;
@@ -1026,6 +1028,17 @@ void network_init(void)
 
     load_net_config();
     g_net.catalogue_count = catalogue_count();
+
+    /* If the companion is enabled, the catalogue source is the companion's
+       local HTTP URL, not the direct HTTPS source (which the PSP cannot
+       reach). If the companion is enabled but no IP is set, companion_source_url()
+       returns -1 and we keep the existing source; the UI will report an error
+       on refresh. */
+    {
+        char companion_source[256];
+        if (companion_source_url(companion_source, sizeof companion_source) == 0)
+            snprintf(g_net.source, sizeof g_net.source, "%s", companion_source);
+    }
 
     diag("init: begin switch=%d source=%s", g_net.wlan_switch_on, g_net.source);
     log_mem("start");
@@ -1118,6 +1131,8 @@ void network_shutdown(void)
     diag("shutdown: begin");
     g_cancel = 1;
     g_worker_run = 0;
+
+    companion_shutdown();
 
     catalogue_sync_close();
     if (g_stage_path[0]) {
@@ -1308,6 +1323,21 @@ void network_refresh(void)
     g_net.prog_percent = 0;
     g_net.prog_indeterminate = 0;
     g_last_prog_bytes = 0;
+
+    /* Companion mode requires a configured IP address. */
+    if (companion_is_enabled()) {
+        char companion_source[256];
+        if (companion_source_url(companion_source, sizeof companion_source) != 0) {
+            set_status("Companion IP not set");
+            state_set_status("Companion IP not set");
+            g_net.state = NET_STATE_REFRESH_FAILED;
+            g_net.error = NET_ERR_INIT;
+            g_net.prog_stage = NET_STAGE_FAILED;
+            diag("refresh: companion enabled but no IP configured");
+            return;
+        }
+    }
+
     set_status("Starting refresh...");
     state_set_status("Starting refresh...");
     g_job = 2;
@@ -1368,6 +1398,12 @@ void network_get_status(NetStatus *out)
 {
     if (out)
         *out = g_net;
+}
+
+void network_set_source(const char *url)
+{
+    if (url)
+        snprintf(g_net.source, sizeof g_net.source, "%s", url);
 }
 
 const char *network_state_name(NetState s)

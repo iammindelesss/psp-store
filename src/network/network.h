@@ -19,6 +19,9 @@
 #ifndef PSPSTORE_NETWORK_H
 #define PSPSTORE_NETWORK_H
 
+/* Default catalogue source (used when companion mode is disabled). */
+#define DEFAULT_SOURCE    "https://pspdev.github.io/homebrew/pkgi.txt"
+
 /* High-level activity state, reported to the UI. */
 typedef enum {
     NET_STATE_DISCONNECTED = 0,  /* no Wi-Fi / not associated */
@@ -107,6 +110,9 @@ void network_connect(void);     /* connect using saved profile 0 */
 void network_disconnect(void);  /* disconnect, if safely possible */
 void network_refresh(void);     /* refresh the catalogue (connects if needed) */
 void network_cancel(void);      /* request cancellation of the active op */
+
+/* Set the catalogue source URL (used when companion mode is toggled). */
+void network_set_source(const char *url);
 
 /* TEMPORARY (diagnostic): run the HTTPS endpoint probe (logs to net.log). */
 void network_probe(void);
