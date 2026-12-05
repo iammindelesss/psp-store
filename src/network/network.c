@@ -1035,7 +1035,7 @@ void network_init(void)
        returns -1 and we keep the existing source; the UI will report an error
        on refresh. */
     {
-        char companion_source[256];
+        char companion_source[sizeof g_net.source];
         if (companion_source_url(companion_source, sizeof companion_source) == 0)
             snprintf(g_net.source, sizeof g_net.source, "%s", companion_source);
     }

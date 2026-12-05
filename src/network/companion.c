@@ -50,7 +50,8 @@ static int companion_load_config(void)
             *nl = 0;
         if (strncmp(line, CFG_COMPANION_IP, sizeof CFG_COMPANION_IP - 1) == 0) {
             const char *v = line + (sizeof CFG_COMPANION_IP - 1);
-            snprintf(g_companion_ip, sizeof g_companion_ip, "%s", v);
+            snprintf(g_companion_ip, sizeof g_companion_ip, "%.*s",
+                     (int)sizeof g_companion_ip - 1, v);
         } else if (strncmp(line, CFG_COMPANION_EN, sizeof CFG_COMPANION_EN - 1) == 0) {
             const char *v = line + (sizeof CFG_COMPANION_EN - 1);
             g_companion_enabled = (v[0] == '1');
