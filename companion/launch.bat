@@ -26,11 +26,11 @@ if errorlevel 1 (
 
 echo PSP Store PC Companion Service
 echo ===============================
-echo Starting companion on http://0.0.0.0:8080
+echo Starting companion on http://0.0.0.0:8081
 echo Press Ctrl+C to stop.
 echo.
 
-"%PY%" pspstore_companion.py --port 8080
+"%PY%" pspstore_companion.py --port 8081
 
 if errorlevel 1 (
     echo.

@@ -18,7 +18,7 @@ Security:
     served to the PSP.
 
 Usage:
-    python pspstore_companion.py          # default port 8080
+    python pspstore_companion.py          # default port 8081
     python pspstore_companion.py --port 8090 --host 192.168.1.42
 
 Endpoints (all local LAN only):
@@ -53,7 +53,7 @@ from urllib.error import URLError, HTTPError
 # ---------------------------------------------------------------------------
 
 DEFAULT_CATALOGUE_URL = "https://pspdev.github.io/homebrew/pkgi.txt"
-DEFAULT_PORT = 8080
+DEFAULT_PORT = 8081
 DEFAULT_HOST = "0.0.0.0"
 
 # PKGi CSV column order:

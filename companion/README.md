@@ -42,7 +42,7 @@ python pspstore_companion.py
 The service will print something like:
 
 ```
-[INFO] PSP Store companion listening on http://0.0.0.0:8080
+[INFO] PSP Store companion listening on http://0.0.0.0:8081
 [INFO] Catalogue source: https://pspdev.github.io/homebrew/pkgi.txt
 [INFO] Press Ctrl+C to stop
 ```
@@ -78,22 +78,22 @@ The companion console will show each request as PSP Store polls it.
 
 ## Firewall
 
-The companion listens on port **8080** (configurable with `--port`).
+The companion listens on port **8081** (configurable with `--port`).
 
 Windows Firewall may block inbound connections to the companion. To allow PSP
 Store to reach it:
 
 1. Open **Windows Defender Firewall with Advanced Security**.
-2. **Inbound Rules** -> **New Rule** -> **Port** -> **TCP** -> **8080**.
+2. **Inbound Rules** -> **New Rule** -> **Port** -> **TCP** -> **8081**.
 3. **Allow the connection**.
 4. Scope: restrict **Remote IP address** to your local subnet (e.g.
    `192.168.1.0/24`) so the companion is **not** reachable from the internet.
 
-Do not open port 8080 to public networks.
+Do not open port 8081 to public networks.
 
 ## API reference
 
-All endpoints are relative to `http://<pc-ip>:8080/api/`.
+All endpoints are relative to `http://<pc-ip>:8081/api/`.
 
 | Method | Path | Description |
 |--------|------|-------------|

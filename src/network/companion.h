@@ -23,7 +23,7 @@
 #include "network/network.h"
 
 /* Companion listen port (matches the PC service default). */
-#define COMPANION_PORT 8080
+#define COMPANION_PORT 8081
 
 /* Initialise: load companion config from net.cfg. Safe to call at start-up. */
 void companion_init(void);
@@ -44,13 +44,13 @@ int companion_is_enabled(void);
 void companion_set_enabled(int enabled);
 
 /* Build the catalogue source URL for the current mode:
- *   companion enabled:  http://<ip>:8080/api/catalogue
+ *   companion enabled:  http://<ip>:8081/api/catalogue
  *   companion disabled: https://pspdev.github.io/homebrew/pkgi.txt (direct)
  * Returns 0 on success, -1 if companion is enabled but no IP is set. */
 int companion_source_url(char *buf, int bufsz);
 
 /* Build a download URL for a catalogue entry id:
- *   http://<ip>:8080/api/download?id=<id>
+ *   http://<ip>:8081/api/download?id=<id>
  * Returns 0 on success, -1 if companion is not enabled or no IP. */
 int companion_download_url(const char *entry_id, char *buf, int bufsz);
 
