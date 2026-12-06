@@ -19,23 +19,38 @@ static SceUtilityOskData   oskData;
 static SceUtilityOskParams oskParams;
 static unsigned short      oskIn[OSK_BUFFER_MAX];
 static unsigned short      oskOut[OSK_BUFFER_MAX];
-static unsigned short      oskDesc[] = { 'S','e','a','r','c','h', 0 };
 
 int keyboard_open_text(const char *title, char *buf, int bufsz)
 {
     int i;
     int confirmed = 0;
+    int in_len;
+    int desc_len;
 
     if (!buf || bufsz <= 0)
         return 0;
-    buf[0] = 0;
 
-    (void)title;   /* the native keyboard has no title field in this SDK */
+    /* Preserve existing text as initial OSK content (e.g. a saved IP). */
+    in_len = (int)strlen(buf);
+    if (in_len > OSK_BUFFER_MAX - 1)
+        in_len = OSK_BUFFER_MAX - 1;
+    for (i = 0; i < in_len; i++)
+        oskIn[i] = (unsigned short)(unsigned char)buf[i];
+    oskIn[in_len] = 0;
+    buf[0] = 0;
 
     memset(&oskData, 0, sizeof oskData);
     memset(&oskParams, 0, sizeof oskParams);
-    memset(oskIn, 0, sizeof oskIn);
     memset(oskOut, 0, sizeof oskOut);
+
+    /* Build the OSK description from the caller-provided title. */
+    static unsigned short oskDesc[OSK_BUFFER_MAX];
+    desc_len = (int)strlen(title ? title : "");
+    if (desc_len > OSK_BUFFER_MAX - 1)
+        desc_len = OSK_BUFFER_MAX - 1;
+    for (i = 0; i < desc_len; i++)
+        oskDesc[i] = (unsigned short)(unsigned char)(title ? title[i] : ' ');
+    oskDesc[desc_len] = 0;
 
     oskData.language      = PSP_UTILITY_OSK_LANGUAGE_ENGLISH;
     oskData.inputtype     = PSP_UTILITY_OSK_INPUTTYPE_ALL;

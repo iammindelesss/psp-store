@@ -26,7 +26,50 @@ static int  g_companion_enabled = 0;
 /* net.cfg lives next to the EBOOT (same name as in network.c). */
 #define COMPANION_NET_CFG "net.cfg"
 
-/* ---- config persistence (appended to net.cfg) ---- */
+/* ---- IPv4 validation ---- */
+
+/* Return 1 if str is a valid dotted-decimal IPv4 address, 0 otherwise.
+   Each octet must be 0-255, no leading zeros except for "0" itself. */
+static int is_valid_ipv4(const char *str)
+{
+    int octets = 0;
+    int octet_val = 0;
+    int octet_digits = 0;
+    const char *p;
+
+    if (!str || str[0] == 0)
+        return 0;
+
+    for (p = str; ; p++) {
+        char c = *p;
+        if (c >= '0' && c <= '9') {
+            if (octet_digits >= 3)
+                return 0;   /* more than 3 digits in an octet */
+            octet_val = octet_val * 10 + (c - '0');
+            octet_digits++;
+            if (octet_val > 255)
+                return 0;
+        } else if (c == '.') {
+            if (octet_digits == 0)
+                return 0;   /* empty octet */
+            octets++;
+            if (octets >= 4)
+                return 0;   /* more than 4 octets */
+            octet_val = 0;
+            octet_digits = 0;
+        } else if (c == 0) {
+            if (octet_digits == 0)
+                return 0;   /* trailing dot or empty last octet */
+            octets++;
+            break;
+        } else {
+            return 0;   /* invalid character */
+        }
+    }
+    return octets == 4;
+}
+
+/* ---- config persistence (written to net.cfg) ---- */
 
 static void companion_path(char *path, int pathsz)
 {
@@ -50,8 +93,10 @@ static int companion_load_config(void)
             *nl = 0;
         if (strncmp(line, CFG_COMPANION_IP, sizeof CFG_COMPANION_IP - 1) == 0) {
             const char *v = line + (sizeof CFG_COMPANION_IP - 1);
-            snprintf(g_companion_ip, sizeof g_companion_ip, "%.*s",
-                     (int)sizeof g_companion_ip - 1, v);
+            if (is_valid_ipv4(v))
+                snprintf(g_companion_ip, sizeof g_companion_ip, "%s", v);
+            else
+                g_companion_ip[0] = 0;
         } else if (strncmp(line, CFG_COMPANION_EN, sizeof CFG_COMPANION_EN - 1) == 0) {
             const char *v = line + (sizeof CFG_COMPANION_EN - 1);
             g_companion_enabled = (v[0] == '1');
@@ -65,11 +110,41 @@ static int companion_save_config(void)
 {
     char path[300];
     FILE *f;
+    char lines[4][160];
+    int i;
 
     companion_path(path, sizeof path);
-    f = fopen(path, "a");
+
+    /* Read existing net.cfg so we preserve network settings (source,
+       last_refresh) that network.c writes to the same file. */
+    f = fopen(path, "r");
+    if (f) {
+        char line[160];
+        int n = 0;
+        while (fgets(line, sizeof line, f) && n < 4) {
+            char *nl = strpbrk(line, "\r\n");
+            if (nl)
+                *nl = 0;
+            /* Skip companion keys - we'll rewrite them below. */
+            if (strncmp(line, CFG_COMPANION_IP, sizeof CFG_COMPANION_IP - 1) == 0)
+                continue;
+            if (strncmp(line, CFG_COMPANION_EN, sizeof CFG_COMPANION_EN - 1) == 0)
+                continue;
+            snprintf(lines[n], sizeof lines[n], "%s", line);
+            n++;
+        }
+        fclose(f);
+    }
+
+    f = fopen(path, "w");
     if (!f)
         return -1;
+
+    /* Write preserved non-companion lines first. */
+    for (i = 0; i < 4 && lines[i][0]; i++)
+        fprintf(f, "%s\n", lines[i]);
+
+    /* Write updated companion settings. */
     fprintf(f, "%s%s\n", CFG_COMPANION_IP, g_companion_ip);
     fprintf(f, "%s%d\n", CFG_COMPANION_EN, g_companion_enabled ? 1 : 0);
     fclose(f);
@@ -94,12 +169,21 @@ void companion_get_ip(char *buf, int bufsz)
         snprintf(buf, (size_t)bufsz, "%s", g_companion_ip);
 }
 
+/* Validate a dotted-decimal IPv4 address. Returns 1 if valid, 0 otherwise. */
+int companion_validate_ip(const char *ip)
+{
+    return is_valid_ipv4(ip);
+}
+
 void companion_set_ip(const char *ip)
 {
-    if (ip)
+    if (ip && is_valid_ipv4(ip))
         snprintf(g_companion_ip, sizeof g_companion_ip, "%s", ip);
     else
         g_companion_ip[0] = 0;
+
+    /* Persist immediately so the IP survives even without a clean shutdown. */
+    companion_save_config();
 }
 
 int companion_is_enabled(void)

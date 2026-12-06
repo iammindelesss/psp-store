@@ -34,8 +34,12 @@ void companion_shutdown(void);
 /* Get the configured companion IP address (may be empty). */
 void companion_get_ip(char *buf, int bufsz);
 
-/* Set the companion IP address. */
+/* Set the companion IP address. Validates the IPv4 address before storing;
+   an invalid address clears the saved IP. Persisted immediately to net.cfg. */
 void companion_set_ip(const char *ip);
+
+/* Validate a dotted-decimal IPv4 address. Returns 1 if valid, 0 otherwise. */
+int companion_validate_ip(const char *ip);
 
 /* Is the companion enabled? */
 int companion_is_enabled(void);

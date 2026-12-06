@@ -275,10 +275,14 @@ static void act_settings(int sel)
         companion_get_ip(ip_buf, sizeof ip_buf);
         if (keyboard_open_text("Companion PC IP address",
                                ip_buf, sizeof ip_buf)) {
-            companion_set_ip(ip_buf);
-            char source[256];
-            if (companion_source_url(source, sizeof source) == 0)
-                network_set_source(source);
+            if (!companion_validate_ip(ip_buf)) {
+                state_set_status("Invalid IP address");
+            } else {
+                companion_set_ip(ip_buf);
+                char source[256];
+                if (companion_source_url(source, sizeof source) == 0)
+                    network_set_source(source);
+            }
         }
         screen_invalidate();
         break;
