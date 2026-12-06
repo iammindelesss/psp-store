@@ -10,12 +10,16 @@
  * Lifecycle (per PSPSDK utility dialog requirements):
  *   1. Load the utility module (sceUtilityLoadModule).
  *   2. Zero and populate SceUtilityOskParams + SceUtilityOskData.
- *   3. base.size MUST be sizeof(SceUtilityOskParams), not the smaller
- *      pspUtilityDialogCommon base struct.
+ *   3. base.size MUST be sizeof(SceUtilityOskParams).
  *   4. sceUtilityOskInitStart() launches the dialog.
- *   5. Poll sceUtilityOskGetStatus() + sceUtilityOskUpdate(1) until done.
+ *   5. Poll sceUtilityOskGetStatus() + sceUtilityOskUpdate(1) + VBlank wait
+ *      until done. The VBlank wait paces the OSK's graphics thread and is
+ *      required for the OSK to make progress (removing it freezes the PSP).
  *   6. sceUtilityOskShutdownStart() + poll until status is NONE.
  *   7. Unload the utility module.
+ *
+ * A safety timeout prevents an infinite polling loop if the OSK never
+ * reaches a terminal state.
  *
  * Every lifecycle step and return code is logged to net.log for diagnostics.
  */
@@ -35,6 +39,7 @@
 #include "input/keyboard.h"
 
 #define OSK_BUFFER_MAX 128
+#define OSK_POLL_MAX_FRAMES 1200   /* ~20s at 60fps, generous upper bound */
 
 static SceUtilityOskData   oskData;
 static SceUtilityOskParams oskParams;
@@ -70,6 +75,7 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     int st;
     int r;
     int n;
+    int frames;
 
     if (!buf || bufsz <= 0)
         return 0;
@@ -87,9 +93,7 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     memset(&oskParams, 0, sizeof oskParams);
     memset(oskOut, 0, sizeof oskOut);
 
-    /* Load the utility module required by the OSK dialog. Without this,
-       sceUtilityOskInitStart may appear to succeed but the dialog never
-       actually starts, leaving the status polling loop spinning forever. */
+    /* Load the utility module required by the OSK dialog. */
     r = sceUtilityLoadModule(PSP_MODULE_UTILITY);
     osk_diag("sceUtilityLoadModule(UTILITY) -> %d", r);
 
@@ -135,23 +139,20 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     }
 
     /* Pump until the keyboard is done (finished or cancelled).
-       Do NOT call sceDisplayWaitVblankStart() here: the OSK manages its
-       own display timing through its graphics thread. Adding our own
-       VBlank wait desynchronises the OSK's frame rendering, causing
-       visual corruption (black lines, garbled keys). Just call
-       sceUtilityOskUpdate(1) in a tight loop, as the PSPSDK samples do. */
-    {
-        int last_st = -1;
-        for (;;) {
-            st = sceUtilityOskGetStatus();
-            if (st != last_st) {
-                osk_diag("sceUtilityOskGetStatus -> %d", st);
-                last_st = st;
-            }
-            if (st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED)
-                break;
-            sceUtilityOskUpdate(1);
+       The VBlank wait paces the OSK's graphics thread. Without it the
+       OSK never advances and the PSP freezes. */
+    frames = 0;
+    for (;;) {
+        st = sceUtilityOskGetStatus();
+        osk_diag("sceUtilityOskGetStatus -> %d", st);
+        if (st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED)
+            break;
+        if (++frames > OSK_POLL_MAX_FRAMES) {
+            osk_diag("poll timeout after %d frames, forcing shutdown", frames);
+            break;
         }
+        sceUtilityOskUpdate(1);
+        sceDisplayWaitVblankStart();
     }
 
     if (oskData.result == PSP_UTILITY_OSK_RESULT_CHANGED) {
@@ -169,14 +170,18 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     /* Shut down the OSK dialog. */
     r = sceUtilityOskShutdownStart();
     osk_diag("sceUtilityOskShutdownStart -> %d", r);
+    frames = 0;
     while ((st = sceUtilityOskGetStatus()) != PSP_UTILITY_DIALOG_NONE) {
         osk_diag("shutdown: sceUtilityOskGetStatus -> %d", st);
+        if (++frames > OSK_POLL_MAX_FRAMES) {
+            osk_diag("shutdown timeout after %d frames", frames);
+            break;
+        }
         sceUtilityOskUpdate(1);
+        sceDisplayWaitVblankStart();
     }
 
-    /* Re-sync our display with the system after the OSK releases it.
-       The OSK may have changed display state; a VBlank wait ensures our
-       next graphics_begin() starts from a clean, synchronised frame. */
+    /* Re-sync our display with the system after the OSK releases it. */
     sceDisplayWaitVblankStart();
 
     sceUtilityUnloadModule(PSP_MODULE_UTILITY);
