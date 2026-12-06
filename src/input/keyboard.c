@@ -6,11 +6,28 @@
  * user confirms or cancels, so the main loop is only paused for the duration
  * of that explicit user action. The PSP OSK uses UTF-16 text; input is treated
  * as Latin (one byte per character).
+ *
+ * Lifecycle (per PSPSDK utility dialog requirements):
+ *   1. Load the utility module (sceUtilityLoadModule).
+ *   2. Zero and populate SceUtilityOskParams + SceUtilityOskData.
+ *   3. base.size MUST be sizeof(SceUtilityOskParams), not the smaller
+ *      pspUtilityDialogCommon base struct.
+ *   4. sceUtilityOskInitStart() launches the dialog.
+ *   5. Poll sceUtilityOskGetStatus() + sceUtilityOskUpdate(1) until done.
+ *   6. sceUtilityOskShutdownStart() + poll until status is NONE.
+ *   7. Unload the utility module.
+ *
+ * Every lifecycle step and return code is logged to net.log for diagnostics.
  */
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
+#include <pspdisplay.h>
 #include <psputility.h>
+#include <psputility_modules.h>
 
+#include "core/state.h"
 #include "input/keyboard.h"
 
 #define OSK_BUFFER_MAX 128
@@ -19,6 +36,26 @@ static SceUtilityOskData   oskData;
 static SceUtilityOskParams oskParams;
 static unsigned short      oskIn[OSK_BUFFER_MAX];
 static unsigned short      oskOut[OSK_BUFFER_MAX];
+static unsigned short      oskDesc[OSK_BUFFER_MAX];
+
+/* Append an OSK diagnostic line to net.log. */
+static void osk_diag(const char *fmt, ...)
+{
+    char path[300];
+    char line[192];
+    va_list ap;
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/net.log", g_base_dir);
+    f = fopen(path, "a");
+    if (!f)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    fprintf(f, "[osk] %s\n", line);
+    fclose(f);
+}
 
 int keyboard_open_text(const char *title, char *buf, int bufsz)
 {
@@ -26,6 +63,9 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     int confirmed = 0;
     int in_len;
     int desc_len;
+    int st;
+    int r;
+    int n;
 
     if (!buf || bufsz <= 0)
         return 0;
@@ -43,8 +83,13 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     memset(&oskParams, 0, sizeof oskParams);
     memset(oskOut, 0, sizeof oskOut);
 
+    /* Load the utility module required by the OSK dialog. Without this,
+       sceUtilityOskInitStart may appear to succeed but the dialog never
+       actually starts, leaving the status polling loop spinning forever. */
+    r = sceUtilityLoadModule(PSP_MODULE_UTILITY);
+    osk_diag("sceUtilityLoadModule(UTILITY) -> %d", r);
+
     /* Build the OSK description from the caller-provided title. */
-    static unsigned short oskDesc[OSK_BUFFER_MAX];
     desc_len = (int)strlen(title ? title : "");
     if (desc_len > OSK_BUFFER_MAX - 1)
         desc_len = OSK_BUFFER_MAX - 1;
@@ -73,19 +118,38 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     oskParams.datacount            = 1;
     oskParams.data                 = &oskData;
 
-    if (sceUtilityOskInitStart(&oskParams) < 0)
-        return 0;
+    osk_diag("oskParams.base.size=%u (expected %u)",
+             (unsigned)oskParams.base.size,
+             (unsigned)sizeof(SceUtilityOskParams));
 
-    /* Pump until the keyboard is done (finished or cancelled). */
-    for (;;) {
-        int st = sceUtilityOskGetStatus();
-        if (st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED)
-            break;
-        sceUtilityOskUpdate(1);
+    /* Start the OSK dialog. */
+    r = sceUtilityOskInitStart(&oskParams);
+    osk_diag("sceUtilityOskInitStart -> %d", r);
+    if (r < 0) {
+        sceUtilityUnloadModule(PSP_MODULE_UTILITY);
+        return 0;
+    }
+
+    /* Pump until the keyboard is done (finished or cancelled).
+       sceDisplayWaitVblankStart() paces the loop so the OSK graphics
+       thread gets CPU time to render the dialog. */
+    {
+        int last_st = -1;
+        for (;;) {
+            st = sceUtilityOskGetStatus();
+            if (st != last_st) {
+                osk_diag("sceUtilityOskGetStatus -> %d", st);
+                last_st = st;
+            }
+            if (st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED)
+                break;
+            sceUtilityOskUpdate(1);
+            sceDisplayWaitVblankStart();
+        }
     }
 
     if (oskData.result == PSP_UTILITY_OSK_RESULT_CHANGED) {
-        int n = oskData.outtextlength;
+        n = oskData.outtextlength;
         if (n > bufsz - 1)
             n = bufsz - 1;
         for (i = 0; i < n; i++)
@@ -93,10 +157,20 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
         buf[i] = 0;
         confirmed = 1;
     }
+    osk_diag("oskData.result -> %d confirmed=%d",
+             (int)oskData.result, confirmed);
 
-    sceUtilityOskShutdownStart();
-    while (sceUtilityOskGetStatus() != PSP_UTILITY_DIALOG_NONE)
+    /* Shut down the OSK dialog. */
+    r = sceUtilityOskShutdownStart();
+    osk_diag("sceUtilityOskShutdownStart -> %d", r);
+    while ((st = sceUtilityOskGetStatus()) != PSP_UTILITY_DIALOG_NONE) {
+        osk_diag("shutdown: sceUtilityOskGetStatus -> %d", st);
         sceUtilityOskUpdate(1);
+        sceDisplayWaitVblankStart();
+    }
+
+    sceUtilityUnloadModule(PSP_MODULE_UTILITY);
+    osk_diag("sceUtilityUnloadModule done");
 
     return confirmed;
 }
