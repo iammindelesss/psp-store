@@ -27,6 +27,10 @@
 #include <psputility.h>
 #include <psputility_modules.h>
 
+#ifndef PSP_MODULE_UTILITY
+#define PSP_MODULE_UTILITY 0x100
+#endif
+
 #include "core/state.h"
 #include "input/keyboard.h"
 
