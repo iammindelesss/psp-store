@@ -135,8 +135,11 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     }
 
     /* Pump until the keyboard is done (finished or cancelled).
-       sceDisplayWaitVblankStart() paces the loop so the OSK graphics
-       thread gets CPU time to render the dialog. */
+       Do NOT call sceDisplayWaitVblankStart() here: the OSK manages its
+       own display timing through its graphics thread. Adding our own
+       VBlank wait desynchronises the OSK's frame rendering, causing
+       visual corruption (black lines, garbled keys). Just call
+       sceUtilityOskUpdate(1) in a tight loop, as the PSPSDK samples do. */
     {
         int last_st = -1;
         for (;;) {
@@ -148,7 +151,6 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
             if (st == PSP_UTILITY_DIALOG_NONE || st == PSP_UTILITY_DIALOG_FINISHED)
                 break;
             sceUtilityOskUpdate(1);
-            sceDisplayWaitVblankStart();
         }
     }
 
@@ -170,8 +172,12 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     while ((st = sceUtilityOskGetStatus()) != PSP_UTILITY_DIALOG_NONE) {
         osk_diag("shutdown: sceUtilityOskGetStatus -> %d", st);
         sceUtilityOskUpdate(1);
-        sceDisplayWaitVblankStart();
     }
+
+    /* Re-sync our display with the system after the OSK releases it.
+       The OSK may have changed display state; a VBlank wait ensures our
+       next graphics_begin() starts from a clean, synchronised frame. */
+    sceDisplayWaitVblankStart();
 
     sceUtilityUnloadModule(PSP_MODULE_UTILITY);
     osk_diag("sceUtilityUnloadModule done");
