@@ -62,7 +62,7 @@ int keyboard_open_text(const char *title, char *buf, int bufsz)
     oskData.outtextlimit  = OSK_BUFFER_MAX - 1;
     oskData.result        = PSP_UTILITY_OSK_RESULT_UNCHANGED;
 
-    oskParams.base.size            = sizeof(pspUtilityDialogCommon);
+    oskParams.base.size            = sizeof(SceUtilityOskParams);
     oskParams.base.language        = PSP_SYSTEMPARAM_LANGUAGE_ENGLISH;
     oskParams.base.buttonSwap      = PSP_UTILITY_ACCEPT_CROSS;
     oskParams.base.graphicsThread  = 0x11;

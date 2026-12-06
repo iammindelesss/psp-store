@@ -273,8 +273,10 @@ static void act_settings(int sel)
     case SET_ACT_COMPANION_IP: {
         char ip_buf[64];
         companion_get_ip(ip_buf, sizeof ip_buf);
+        state_set_status("Opening keyboard...");
         if (keyboard_open_text("Companion PC IP address",
                                ip_buf, sizeof ip_buf)) {
+            state_set_status("Keyboard returned");
             if (!companion_validate_ip(ip_buf)) {
                 state_set_status("Invalid IP address");
             } else {
@@ -282,7 +284,10 @@ static void act_settings(int sel)
                 char source[256];
                 if (companion_source_url(source, sizeof source) == 0)
                     network_set_source(source);
+                state_set_status("Companion IP saved: %s", ip_buf);
             }
+        } else {
+            state_set_status("Keyboard cancelled or failed");
         }
         screen_invalidate();
         break;
