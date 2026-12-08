@@ -277,12 +277,17 @@ static void render(void){
     /* minimap (2D overlay) */
     {
         ScePspFMatrix4 ortho, id;
+        sceGuDisable(GU_DEPTH_TEST);
+        sceGuDisable(GU_CULL_FACE);
         gumOrtho(&ortho, 0, SCR_W, SCR_H, 0, -1, 1);
         sceGumMatrixMode(GU_PROJECTION); sceGumLoadMatrix(&ortho);
         sceGumMatrixMode(GU_VIEW); gumLoadIdentity(&id); sceGumLoadMatrix(&id);
         sceGumMatrixMode(GU_MODEL); sceGumLoadIdentity();
-        /* map background */
-        drawCube(420, 20, 0, 30, 30, 0.01f, 0x00202030); /* not ideal but ok */
+        /* map background quad approximated */
+        drawCube(420, 20, 0, 28, 28, 0.01f, 0x00202030);
+        /* re-enable */
+        sceGuEnable(GU_DEPTH_TEST);
+        sceGuEnable(GU_CULL_FACE);
     }
     sceGuFinish();
     sceGuSync(0,0);
