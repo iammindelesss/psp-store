@@ -427,6 +427,9 @@ int main(int argc,char** argv){
     setup_cb();
     initGU();
     pspDebugScreenInit();
+    pspDebugScreenSetTextColor(0xFFFFFFFF);
+    pspDebugScreenClear();
+    pspDebugScreenPrintf("AFTERHOURS BOOT OK\n");
     { FILE*f=fopen("ms0:/PSP/GAME/AFTERHOURS/controls.cfg","r");
       if(f){ int k,v; for(k=0;k<NACT;k++) if(fscanf(f,"%u",&v)==1 && v!=0) actBtn[k]=v; fclose(f); } }
     while(running){
