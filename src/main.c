@@ -23,6 +23,7 @@ static int paused = 0;
 static int inMenu = 1;
 static int menuSel = 0;
 static int missionProgress = 0;
+static int missionCompleted = 0;
 static int cpDone[3] = {0,0,0};
 static const float cpX[3]={25,-25,0}, cpZ[3]={25,-25,-30};
 /* control remapping */
@@ -139,6 +140,7 @@ static void update(void){
         }
         return;
     }
+    if(diagMode && (pressed & PSP_CTRL_CIRCLE)){ diagMode=0; return; }
     if(pressed & PSP_CTRL_SELECT){ settingsMode = !settingsMode; settingsSel=0; remapping=-1; }
     if((btns & PSP_CTRL_LTRIGGER) && (btns & PSP_CTRL_RTRIGGER) && (pressed & PSP_CTRL_START)) diagMode = !diagMode;
     if(pressed & actBtn[A_PAUSE]){ paused = !paused; pause_sel=0; }
@@ -227,7 +229,7 @@ static void update(void){
         for(k=0;k<3;k++){
             if(!cpDone[k]){
                 float dx=P.x-cpX[k], dz=P.z-cpZ[k];
-                if(sqrtf(dx*dx+dz*dz)<4){ cpDone[k]=1; missionProgress++; if(missionProgress>=3) money+=500; }
+                if(sqrtf(dx*dx+dz*dz)<4){ cpDone[k]=1; missionProgress++; if(missionProgress>=3 && !missionCompleted){ missionCompleted=1; money+=500; } }
             }
         }
     }
