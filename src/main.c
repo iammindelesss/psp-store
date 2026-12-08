@@ -1,5 +1,6 @@
 /* AFTERHOURS - GTA-style open world for PSP-3000 */
 #include <pspkernel.h>
+#include <pspiofilemgr.h>
 #include <pspdebug.h>
 #include <pspdisplay.h>
 #include <pspctrl.h>
@@ -148,7 +149,8 @@ static void update(void){
                 actBtn[remapping]=b;
                 remapping=-1;
                 /* save */
-                { FILE*f=fopen("ms0:/PSP/GAME/AFTERHOURS/controls.cfg","w");
+                { sceIoMkdir("ms0:/PSP/GAME",0777); sceIoMkdir("ms0:/PSP/GAME/AFTERHOURS",0777);
+                  FILE*f=fopen("ms0:/PSP/GAME/AFTERHOURS/controls.cfg","w");
                   if(f){ int k; for(k=0;k<NACT;k++) fprintf(f,"%u\n",actBtn[k]); fclose(f); } }
             }
             if(pressed & PSP_CTRL_CIRCLE){ remapping=-1; }
@@ -324,7 +326,7 @@ int main(int argc,char** argv){
     initGU();
     pspDebugScreenInit();
     { FILE*f=fopen("ms0:/PSP/GAME/AFTERHOURS/controls.cfg","r");
-      if(f){ int k,v; for(k=0;k<NACT;k++) if(fscanf(f,"%u",&v)==1) actBtn[k]=v; fclose(f); } }
+      if(f){ int k,v; for(k=0;k<NACT;k++) if(fscanf(f,"%u",&v)==1 && v!=0) actBtn[k]=v; fclose(f); } }
     while(running){
         update();
         render();
