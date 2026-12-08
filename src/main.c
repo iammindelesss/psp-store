@@ -211,9 +211,34 @@ static void update(void){
 static void render(void){
     sceGuStart(GU_DIRECT, list);
     if(diagMode){
-        sceGuClearColor(0x00000000); sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
+        sceGuClearColor(0x00101020); sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
+        ScePspFMatrix4 proj, view, model;
+        gumPerspective(&proj, 75.0f, 480.0f/272.0f, 1.0f, 100.0f);
+        sceGumMatrixMode(GU_PROJECTION); sceGumLoadMatrix(&proj);
+        ScePspFVector3 eye={0,0,12}, cen={0,0,0}, up={0,1,0};
+        gumLookAt(&view,&eye,&cen,&up);
+        sceGumMatrixMode(GU_VIEW); sceGumLoadMatrix(&view);
+        sceGumMatrixMode(GU_MODEL); sceGumLoadIdentity();
         /* rotating cube */
-        /* ... keep minimal: just clear and overlay */
+        ScePspFVector3 rot={frame*0.02f, frame*0.03f, 0};
+        sceGumRotateXYZ(&rot);
+        drawCube(0,0,0,2,2,2,0x00ff4040);
+        /* depth test object behind */
+        sceGumLoadIdentity();
+        drawCube(0,0,-4,1.5f,1.5f,1.5f,0x0040ff40);
+        /* 2D overlay */
+        sceGuDisable(GU_DEPTH_TEST); sceGuDisable(GU_CULL_FACE);
+        ScePspFMatrix4 ortho, id; gumOrtho(&ortho,0,SCR_W,SCR_H,0,-1,1);
+        sceGumMatrixMode(GU_PROJECTION); sceGumLoadMatrix(&ortho);
+        sceGumMatrixMode(GU_VIEW); gumLoadIdentity(&id); sceGumLoadMatrix(&id);
+        sceGumMatrixMode(GU_MODEL); sceGumLoadIdentity();
+        drawCube(60,40,0,20,10,0.01f,0x00ffffff);
+        drawCube(420,20,0,28,28,0.01f,0x00202030);
+        sceGuEnable(GU_DEPTH_TEST); sceGuEnable(GU_CULL_FACE);
+        /* text */
+        pspDebugScreenInit();
+        pspDebugScreenSetXY(0,0); pspDebugScreenPuts("RENDER TEST MODE");
+        pspDebugScreenSetXY(0,1); pspDebugScreenPuts("3D: cube  2D: rect  Depth: 2 cubes  Overlay: minimap");
         sceGuFinish(); sceGuSync(0,0); sceDisplayWaitVblankStart(); sceGuSwapBuffers();
         return;
     }
