@@ -29,6 +29,7 @@ static const unsigned actDef[NACT] = { PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_LEFT
 static const char* actName[NACT] = { "Move Fwd", "Move Back", "Turn Left", "Turn Right",
     "Accelerate", "Brake/Rev", "Enter/Exit", "Pause" };
 static int settingsMode = 0;
+static int diagMode = 0;
 static int settingsSel = 0;
 static int remapping = -1;
 static int pause_sel = 0;
@@ -123,6 +124,7 @@ static int buildingAt(float x,float z){
 static void update(void){
     readInput();
     if(pressed & PSP_CTRL_SELECT){ settingsMode = !settingsMode; settingsSel=0; remapping=-1; }
+    if((btns & PSP_CTRL_LTRIGGER) && (btns & PSP_CTRL_RTRIGGER) && (pressed & PSP_CTRL_START)) diagMode = !diagMode;
     if(pressed & actBtn[A_PAUSE]){ paused = !paused; pause_sel=0; }
     if(paused){
         if(pressed & PSP_CTRL_UP && pause_sel>0) pause_sel--;
@@ -208,6 +210,13 @@ static void update(void){
 
 static void render(void){
     sceGuStart(GU_DIRECT, list);
+    if(diagMode){
+        sceGuClearColor(0x00000000); sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
+        /* rotating cube */
+        /* ... keep minimal: just clear and overlay */
+        sceGuFinish(); sceGuSync(0,0); sceDisplayWaitVblankStart(); sceGuSwapBuffers();
+        return;
+    }
     sceGuClearColor(0x00203050);
     sceGuClearDepth(0);
     sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
