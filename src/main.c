@@ -19,6 +19,17 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 
 static int running = 1;
 static int paused = 0;
+/* control remapping */
+enum { A_FWD, A_BACK, A_LEFT, A_RIGHT, A_ACCEL, A_BRAKE, A_ENTER, A_PAUSE, NACT };
+static unsigned actBtn[NACT] = { PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_LEFT, PSP_CTRL_RIGHT,
+    PSP_CTRL_CROSS, PSP_CTRL_SQUARE, PSP_CTRL_CIRCLE, PSP_CTRL_START };
+static const unsigned actDef[NACT] = { PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_LEFT, PSP_CTRL_RIGHT,
+    PSP_CTRL_CROSS, PSP_CTRL_SQUARE, PSP_CTRL_CIRCLE, PSP_CTRL_START };
+static const char* actName[NACT] = { "Move Fwd", "Move Back", "Turn Left", "Turn Right",
+    "Accelerate", "Brake/Rev", "Enter/Exit", "Pause" };
+static int settingsMode = 0;
+static int settingsSel = 0;
+static int remapping = -1;
 static int pause_sel = 0;
 static int money = 500;
 static int frame = 0;
@@ -110,7 +121,8 @@ static int buildingAt(float x,float z){
 
 static void update(void){
     readInput();
-    if(pressed & PSP_CTRL_START){ paused = !paused; pause_sel=0; }
+    if(pressed & PSP_CTRL_SELECT){ settingsMode = !settingsMode; settingsSel=0; remapping=-1; }
+    if(pressed & actBtn[A_PAUSE]){ paused = !paused; pause_sel=0; }
     if(paused){
         if(pressed & PSP_CTRL_UP && pause_sel>0) pause_sel--;
         if(pressed & PSP_CTRL_DOWN && pause_sel<1) pause_sel++;
@@ -120,14 +132,48 @@ static void update(void){
         }
         return;
     }
+    if(settingsMode){
+        if(remapping>=0){
+            /* listen for a button */
+            if(pressed){
+                /* find which button */
+                unsigned b = pressed;
+                /* conflict check */
+                int conflict=-1, k;
+                for(k=0;k<NACT;k++) if(k!=remapping && actBtn[k]==b){ conflict=k; break; }
+                if(conflict>=0){
+                    /* swap */
+                    actBtn[conflict]=actBtn[remapping];
+                }
+                actBtn[remapping]=b;
+                remapping=-1;
+                /* save */
+                { FILE*f=fopen("ms0:/PSP/GAME/AFTERHOURS/controls.cfg","w");
+                  if(f){ int k; for(k=0;k<NACT;k++) fprintf(f,"%u\n",actBtn[k]); fclose(f); } }
+            }
+            if(pressed & PSP_CTRL_CIRCLE){ remapping=-1; }
+            return;
+        }
+        if(pressed & PSP_CTRL_UP && settingsSel>0) settingsSel--;
+        if(pressed & PSP_CTRL_DOWN && settingsSel<NACT) settingsSel++;
+        if(pressed & PSP_CTRL_CROSS){
+            if(settingsSel<NACT) remapping=settingsSel;
+            else {
+                /* restore defaults */
+                int k; for(k=0;k<NACT;k++) actBtn[k]=actDef[k];
+            }
+        }
+        if(pressed & PSP_CTRL_CIRCLE){ settingsMode=0; }
+        return;
+    }
     float dt=1.0f/60.0f;
     if(P.in_car){
-        if(btns & PSP_CTRL_UP) C.speed += 16*dt;
-        if(btns & PSP_CTRL_DOWN) C.speed -= 16*dt;
+        if(btns & actBtn[A_ACCEL]) C.speed += 16*dt;
+        if(btns & actBtn[A_BRAKE]) C.speed -= 16*dt;
         C.speed = clampf(C.speed,-7,20);
         float steer=0;
-        if(btns & PSP_CTRL_LEFT) steer=1;
-        if(btns & PSP_CTRL_RIGHT) steer=-1;
+        if(btns & actBtn[A_LEFT]) steer=1;
+        if(btns & actBtn[A_RIGHT]) steer=-1;
         C.steer = lerpf(C.steer, steer, 0.22f);
         C.yaw += C.steer*(fabsf(C.speed)*0.55f+0.25f)*dt;
         float nx=C.x+sinf(C.yaw)*C.speed*dt;
@@ -137,13 +183,13 @@ static void update(void){
         if(!buildingAt(nx,nz)){ C.x=nx; C.z=nz; }
         else { C.speed *= -0.3f; }
         C.speed *= 0.975f;
-        if(pressed & PSP_CTRL_CIRCLE){ P.in_car=0; P.x=C.x+3; P.z=C.z; P.y=0; P.yaw=C.yaw; }
+        if(pressed & actBtn[A_ENTER]){ P.in_car=0; P.x=C.x+3; P.z=C.z; P.y=0; P.yaw=C.yaw; }
     } else {
         float mx=0,mz=0;
-        if(btns & PSP_CTRL_UP) mz=1;
-        if(btns & PSP_CTRL_DOWN) mz=-1;
-        if(btns & PSP_CTRL_LEFT) mx=-1;
-        if(btns & PSP_CTRL_RIGHT) mx=1;
+        if(btns & actBtn[A_FWD]) mz=1;
+        if(btns & actBtn[A_BACK]) mz=-1;
+        if(btns & actBtn[A_LEFT]) mx=-1;
+        if(btns & actBtn[A_RIGHT]) mx=1;
         if(mx||mz){ float a=atan2f(mx,mz); P.yaw=lerpf(P.yaw,a,0.28f); P.speed=lerpf(P.speed,4.5f,0.22f);}
         else P.speed=lerpf(P.speed,0,0.32f);
         float nx=P.x+sinf(P.yaw)*P.speed*dt;
@@ -153,7 +199,7 @@ static void update(void){
         if(nz>210) nz=210; if(nz<-210) nz=-210;
         if(!buildingAt(nx,nz)){ P.x=nx; P.z=nz; }
         float dx=P.x-C.x, dz=P.z-C.z;
-        if(sqrtf(dx*dx+dz*dz)<4.5f && (pressed & PSP_CTRL_CROSS)){ P.in_car=1; }
+        if(sqrtf(dx*dx+dz*dz)<4.5f && (pressed & actBtn[A_ACCEL])){ P.in_car=1; }
     }
     frame++;
 }
@@ -260,6 +306,16 @@ static void render(void){
         pspDebugScreenSetXY(28,16); pspDebugScreenPuts(pause_sel==0?"> Resume":"  Resume");
         pspDebugScreenSetXY(28,17); pspDebugScreenPuts(pause_sel==1?"> Quit":"  Quit");
     }
+    if(settingsMode){
+        int k;
+        pspDebugScreenSetXY(10,4); pspDebugScreenPuts("CONTROLS (Select to close)");
+        for(k=0;k<NACT;k++){
+            pspDebugScreenSetXY(10,6+k);
+            char buf[64]; sprintf(buf,"%s  [%s]%s", actName[k], remapping==k?"Press button...":"btn", settingsSel==k?" <":"");
+            pspDebugScreenPuts(buf);
+        }
+        pspDebugScreenSetXY(10,6+NACT); pspDebugScreenPuts(settingsSel==NACT?"> Restore Defaults":"  Restore Defaults");
+    }
 }
 
 int main(int argc,char** argv){
@@ -267,6 +323,8 @@ int main(int argc,char** argv){
     setup_cb();
     initGU();
     pspDebugScreenInit();
+    { FILE*f=fopen("ms0:/PSP/GAME/AFTERHOURS/controls.cfg","r");
+      if(f){ int k,v; for(k=0;k<NACT;k++) if(fscanf(f,"%u",&v)==1) actBtn[k]=v; fclose(f); } }
     while(running){
         update();
         render();
