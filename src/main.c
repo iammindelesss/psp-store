@@ -256,10 +256,34 @@ static void render(void){
         gumLookAt(&view,&eye,&cen,&up);
         sceGumMatrixMode(GU_VIEW); sceGumLoadMatrix(&view);
         sceGumMatrixMode(GU_MODEL); sceGumLoadIdentity();
-        /* rotating cube */
+        /* rotating six-colour cube */
         ScePspFVector3 rot={frame*0.02f, frame*0.03f, 0};
         sceGumRotateXYZ(&rot);
-        drawCube(0,0,0,2,2,2,0x00ff4040);
+        {
+            /* face vertex sets for unit cube */
+            static const float F[6][4][3] = {
+                {{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}},
+                {{1,-1,-1},{-1,-1,-1},{-1,1,-1},{1,1,-1}},
+                {{-1,-1,-1},{-1,-1,1},{-1,1,1},{-1,1,-1}},
+                {{1,-1,1},{1,-1,-1},{1,1,-1},{1,1,1}},
+                {{-1,1,1},{1,1,1},{1,1,-1},{-1,1,-1}},
+                {{-1,-1,-1},{1,-1,-1},{1,-1,1},{-1,-1,1}}
+            };
+            static const unsigned FC[6] = {0x000000ff,0x0000ff00,0x00ff0000,0x0000ffff,0x00ffff00,0x00ff00ff};
+            int f;
+            for(f=0;f<6;f++){
+                Vertex* v=(Vertex*)sceGuGetMemory(6*sizeof(Vertex));
+                int t;
+                /* tri1: 0,1,2 ; tri2: 0,2,3 */
+                int tri[6]={0,1,2,0,2,3};
+                for(t=0;t<6;t++){
+                    int vi=tri[t];
+                    v[t].u=0;v[t].v=0;v[t].color=FC[f];
+                    v[t].x=F[f][vi][0]*2; v[t].y=F[f][vi][1]*2; v[t].z=F[f][vi][2]*2;
+                }
+                sceGuDrawArray(GU_TRIANGLES,VTYPE,6,0,v);
+            }
+        }
         /* depth test object behind */
         sceGumLoadIdentity();
         drawCube(0,0,-4,1.5f,1.5f,1.5f,0x0040ff40);
