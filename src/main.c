@@ -119,6 +119,8 @@ static void update(void){
         C.yaw += C.steer*(fabsf(C.speed)*0.55f+0.25f)*dt;
         float nx=C.x+sinf(C.yaw)*C.speed*dt;
         float nz=C.z+cosf(C.yaw)*C.speed*dt;
+        if(nx>205) nx=205; if(nx<-205) nx=-205;
+        if(nz>205) nz=205; if(nz<-205) nz=-205;
         if(!buildingAt(nx,nz)){ C.x=nx; C.z=nz; }
         else { C.speed *= -0.3f; }
         C.speed *= 0.975f;
@@ -133,6 +135,9 @@ static void update(void){
         else P.speed=lerpf(P.speed,0,0.32f);
         float nx=P.x+sinf(P.yaw)*P.speed*dt;
         float nz=P.z+cosf(P.yaw)*P.speed*dt;
+        /* world bounds */
+        if(nx>210) nx=210; if(nx<-210) nx=-210;
+        if(nz>210) nz=210; if(nz<-210) nz=-210;
         if(!buildingAt(nx,nz)){ P.x=nx; P.z=nz; }
         float dx=P.x-C.x, dz=P.z-C.z;
         if(sqrtf(dx*dx+dz*dz)<4.5f && (pressed & PSP_CTRL_CROSS)){ P.in_car=1; }
@@ -166,6 +171,8 @@ static void render(void){
     for(i=-4;i<=4;i++){
         drawCube(0,0.05f,i*25.0f, 220,0.05f,3, 0x00303030);
         drawCube(i*25.0f,0.05f,0, 3,0.05f,220, 0x00303030);
+        /* center markings */
+        for(j=-8;j<=8;j++) drawCube(j*25.0f,0.07f,i*25.0f, 2,0.02f,0.15f, 0x00ffffc0);
     }
     /* sidewalks */
     for(i=-4;i<=4;i++){
