@@ -20,6 +20,8 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 
 static int running = 1;
 static int paused = 0;
+static int inMenu = 1;
+static int missionProgress = 0;
 /* control remapping */
 enum { A_FWD, A_BACK, A_LEFT, A_RIGHT, A_ACCEL, A_BRAKE, A_ENTER, A_PAUSE, NACT };
 static unsigned actBtn[NACT] = { PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_LEFT, PSP_CTRL_RIGHT,
@@ -123,6 +125,7 @@ static int buildingAt(float x,float z){
 
 static void update(void){
     readInput();
+    if(inMenu){ if(pressed & PSP_CTRL_CROSS) inMenu=0; return; }
     if(pressed & PSP_CTRL_SELECT){ settingsMode = !settingsMode; settingsSel=0; remapping=-1; }
     if((btns & PSP_CTRL_LTRIGGER) && (btns & PSP_CTRL_RTRIGGER) && (pressed & PSP_CTRL_START)) diagMode = !diagMode;
     if(pressed & actBtn[A_PAUSE]){ paused = !paused; pause_sel=0; }
@@ -205,11 +208,23 @@ static void update(void){
         float dx=P.x-C.x, dz=P.z-C.z;
         if(sqrtf(dx*dx+dz*dz)<4.5f && (pressed & actBtn[A_ACCEL])){ P.in_car=1; }
     }
+    /* mission checkpoint */
+    if(!P.in_car){
+        float dx=P.x-25, dz=P.z-25;
+        if(sqrtf(dx*dx+dz*dz)<4 && missionProgress<3) missionProgress++;
+    }
     frame++;
 }
 
 static void render(void){
     sceGuStart(GU_DIRECT, list);
+    if(inMenu){
+        sceGuClearColor(0x00002040); sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
+        pspDebugScreenInit(); pspDebugScreenSetXY(18,10); pspDebugScreenPuts("AFTERHOURS");
+        pspDebugScreenSetXY(18,12); pspDebugScreenPuts("Press X to Start");
+        sceGuFinish(); sceGuSync(0,0); sceDisplayWaitVblankStart(); sceGuSwapBuffers();
+        return;
+    }
     if(diagMode){
         sceGuClearColor(0x00101020); sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
         ScePspFMatrix4 proj, view, model;
@@ -333,7 +348,7 @@ static void render(void){
     pspDebugScreenSetXY(0,0);
     pspDebugScreenSetTextColor(0xFFFFFFFF);
     char buf[64];
-    sprintf(buf,"AFTERHOURS  MONEY:$%d  %s", money, P.in_car?"DRIVING":"ON FOOT");
+    sprintf(buf,"AFTERHOURS  MONEY:$%d  MISSION:%d/3  %s", money, missionProgress, P.in_car?"DRIVING":"ON FOOT");
     pspDebugScreenPuts(buf);
     pspDebugScreenSetXY(0,1);
     sprintf(buf,"X=enter/exit car  Dpad=move/steer");
