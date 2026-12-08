@@ -18,6 +18,8 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define SCR_H 272
 
 static int running = 1;
+static int money = 500;
+static int frame = 0;
 
 static float clampf(float v,float a,float b){ if(v<a)v=a; if(v>b)v=b; return v; }
 static float lerpf(float a,float b,float t){ return a+(b-a)*t; }
@@ -60,12 +62,10 @@ static int exit_cb(int a1,int a2,void* c){ (void)a1;(void)a2;(void)c; running=0;
 static int cb_thread(SceSize a,void* b){ (void)a;(void)b; int id=sceKernelCreateCallback("exit",exit_cb,NULL); sceKernelRegisterExitCallback(id); sceKernelSleepThreadCB(); return 0; }
 static void setup_cb(void){ int t=sceKernelCreateThread("cb",cb_thread,0x11,0xFA0,0,0); if(t>=0) sceKernelStartThread(t,0,0); }
 
-/* Vertex format */
 typedef struct { float u,v; unsigned int color; float x,y,z; } Vertex;
 #define VTYPE (GU_TEXTURE_32BITF|GU_COLOR_8888|GU_VERTEX_32BITF|GU_TRANSFORM_3D)
 
 static void drawCube(float x,float y,float z,float sx,float sy,float sz,unsigned int col){
-    /* 12 triangles */
     static const float v[8][3] = {
         {-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
         {-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}
@@ -86,7 +86,7 @@ static void drawCube(float x,float y,float z,float sx,float sy,float sz,unsigned
         verts[i*3+2].u=0;verts[i*3+2].v=0;verts[i*3+2].color=col;
         verts[i*3+2].x=x+v[c][0]*sx;verts[i*3+2].y=y+v[c][1]*sy;verts[i*3+2].z=z+v[c][2]*sz;
     }
-    sceGuDrawArray(GU_TRIANGLES,VTYPE,GU_INDEX_16BIT?0:36,0,verts);
+    sceGuDrawArray(GU_TRIANGLES,VTYPE,36,0,verts);
 }
 
 static unsigned btns=0, prev=0, pressed=0;
@@ -95,21 +95,33 @@ static void readInput(void){
     btns=pad.Buttons; pressed=btns & ~prev; prev=btns;
 }
 
+static int buildingAt(float x,float z){
+    int i,j;
+    for(i=-4;i<=4;i++) for(j=-4;j<=4;j++){
+        if(i==0 && j==0) continue;
+        float bx=i*25.0f, bz=j*25.0f;
+        if(fabsf(x-bx)<7 && fabsf(z-bz)<7) return 1;
+    }
+    return 0;
+}
+
 static void update(void){
     readInput();
     float dt=1.0f/60.0f;
     if(P.in_car){
-        if(btns & PSP_CTRL_UP) C.speed += 15*dt;
-        if(btns & PSP_CTRL_DOWN) C.speed -= 15*dt;
-        C.speed = clampf(C.speed,-6,18);
+        if(btns & PSP_CTRL_UP) C.speed += 16*dt;
+        if(btns & PSP_CTRL_DOWN) C.speed -= 16*dt;
+        C.speed = clampf(C.speed,-7,20);
         float steer=0;
         if(btns & PSP_CTRL_LEFT) steer=1;
         if(btns & PSP_CTRL_RIGHT) steer=-1;
-        C.steer = lerpf(C.steer, steer, 0.2f);
-        C.yaw += C.steer*(fabsf(C.speed)*0.5f+0.2f)*dt;
-        C.x += sinf(C.yaw)*C.speed*dt;
-        C.z += cosf(C.yaw)*C.speed*dt;
-        C.speed *= 0.98f;
+        C.steer = lerpf(C.steer, steer, 0.22f);
+        C.yaw += C.steer*(fabsf(C.speed)*0.55f+0.25f)*dt;
+        float nx=C.x+sinf(C.yaw)*C.speed*dt;
+        float nz=C.z+cosf(C.yaw)*C.speed*dt;
+        if(!buildingAt(nx,nz)){ C.x=nx; C.z=nz; }
+        else { C.speed *= -0.3f; }
+        C.speed *= 0.975f;
         if(pressed & PSP_CTRL_CIRCLE){ P.in_car=0; P.x=C.x+3; P.z=C.z; P.y=0; P.yaw=C.yaw; }
     } else {
         float mx=0,mz=0;
@@ -117,63 +129,102 @@ static void update(void){
         if(btns & PSP_CTRL_DOWN) mz=-1;
         if(btns & PSP_CTRL_LEFT) mx=-1;
         if(btns & PSP_CTRL_RIGHT) mx=1;
-        if(mx||mz){ float a=atan2f(mx,mz); P.yaw=lerpf(P.yaw,a,0.25f); P.speed=lerpf(P.speed,4.0f,0.2f);}
-        else P.speed=lerpf(P.speed,0,0.3f);
-        P.x += sinf(P.yaw)*P.speed*dt;
-        P.z += cosf(P.yaw)*P.speed*dt;
+        if(mx||mz){ float a=atan2f(mx,mz); P.yaw=lerpf(P.yaw,a,0.28f); P.speed=lerpf(P.speed,4.5f,0.22f);}
+        else P.speed=lerpf(P.speed,0,0.32f);
+        float nx=P.x+sinf(P.yaw)*P.speed*dt;
+        float nz=P.z+cosf(P.yaw)*P.speed*dt;
+        if(!buildingAt(nx,nz)){ P.x=nx; P.z=nz; }
         float dx=P.x-C.x, dz=P.z-C.z;
-        if(sqrtf(dx*dx+dz*dz)<4.0f && (pressed & PSP_CTRL_CROSS)){ P.in_car=1; }
+        if(sqrtf(dx*dx+dz*dz)<4.5f && (pressed & PSP_CTRL_CROSS)){ P.in_car=1; }
     }
+    frame++;
 }
 
 static void render(void){
     sceGuStart(GU_DIRECT, list);
-    sceGuClearColor(0x00304060);
+    sceGuClearColor(0x00203050);
     sceGuClearDepth(0);
     sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
 
-    /* camera */
-    float px,py,pz;
-    if(P.in_car){ px=C.x; py=2; pz=C.z; }
-    else { px=P.x; py=1.5f; pz=P.z; }
-    float yaw = P.in_car? C.yaw : P.yaw;
-    ScePspFVector3 eye = { px - sinf(yaw)*8, py+5, pz - cosf(yaw)*8 };
+    float px,py,pz,yaw;
+    if(P.in_car){ px=C.x; py=1.2f; pz=C.z; yaw=C.yaw; }
+    else { px=P.x; py=1.2f; pz=P.z; yaw=P.yaw; }
+    ScePspFVector3 eye = { px - sinf(yaw)*9, py+6, pz - cosf(yaw)*9 };
     ScePspFVector3 center = { px, py, pz };
     ScePspFVector3 up = {0,1,0};
     ScePspFMatrix4 view, proj;
     gumLookAt(&view, &eye, &center, &up);
-    gumPerspective(&proj, 75.0f, 480.0f/272.0f, 1.0f, 500.0f);
-    sceGumMatrixMode(GU_PROJECTION);
-    sceGumLoadMatrix(&proj);
-    sceGumMatrixMode(GU_VIEW);
-    sceGumLoadMatrix(&view);
-    sceGumMatrixMode(GU_MODEL);
-    sceGumLoadIdentity();
+    gumPerspective(&proj, 75.0f, 480.0f/272.0f, 1.0f, 600.0f);
+    sceGumMatrixMode(GU_PROJECTION); sceGumLoadMatrix(&proj);
+    sceGumMatrixMode(GU_VIEW); sceGumLoadMatrix(&view);
+    sceGumMatrixMode(GU_MODEL); sceGumLoadIdentity();
 
     /* ground */
-    drawCube(0,-1,0, 200,0.5f,200, 0x00408040);
-    /* buildings */
+    drawCube(0,-1,0, 220,0.4f,220, 0x00387038);
+    /* roads: grid strips */
     int i,j;
+    for(i=-4;i<=4;i++){
+        drawCube(0,0.05f,i*25.0f, 220,0.05f,3, 0x00303030);
+        drawCube(i*25.0f,0.05f,0, 3,0.05f,220, 0x00303030);
+    }
+    /* sidewalks */
+    for(i=-4;i<=4;i++){
+        drawCube(0,0.15f,i*25.0f+4, 220,0.1f,0.8f, 0x00707070);
+        drawCube(0,0.15f,i*25.0f-4, 220,0.1f,0.8f, 0x00707070);
+    }
+    /* buildings */
     for(i=-4;i<=4;i++) for(j=-4;j<=4;j++){
         if(i==0 && j==0) continue;
-        float h = 4 + ( (i*7+j*13)%5 )*3;
-        drawCube(i*25, h/2, j*25, 6, h/2, 6, 0x00808090);
+        float h = 5 + ((i*7+j*13)%6)*4;
+        drawCube(i*25.0f, h/2, j*25.0f, 6, h/2, 6, 0x00888898);
+        /* windows band */
+        drawCube(i*25.0f, h*0.6f, j*25.0f+6.1f, 5, 0.3f, 0.1f, 0x00a0c0ff);
     }
-    /* car */
-    drawCube(C.x, 1, C.z, 2,1,3.5f, 0x002040c0);
-    /* player on foot */
-    if(!P.in_car) drawCube(P.x,1,P.z,0.5f,1,0.5f,0x00c0a040);
+    /* streetlights */
+    for(i=-4;i<=4;i++) for(j=-4;j<=4;j++){
+        if((i+j)%2) continue;
+        float x=i*25.0f+10, z=j*25.0f+10;
+        drawCube(x, 4, z, 0.2f,4,0.2f, 0x00606060);
+        drawCube(x, 8.2f, z, 0.8f,0.3f,0.8f, 0x00ffffc0);
+    }
+    /* car body + wheels */
+    drawCube(C.x, 1, C.z, 2,0.8f,3.5f, 0x002040c0);
+    drawCube(C.x-2.1f,0.6f,C.z-2.5f,0.5f,0.5f,0.5f,0x00101010);
+    drawCube(C.x+2.1f,0.6f,C.z-2.5f,0.5f,0.5f,0.5f,0x00101010);
+    drawCube(C.x-2.1f,0.6f,C.z+2.5f,0.5f,0.5f,0.5f,0x00101010);
+    drawCube(C.x+2.1f,0.6f,C.z+2.5f,0.5f,0.5f,0.5f,0x00101010);
+    /* player */
+    if(!P.in_car){
+        drawCube(P.x,1.0f,P.z,0.4f,0.9f,0.4f,0x00c0a040);
+        drawCube(P.x,2.1f,P.z,0.35f,0.35f,0.35f,0x00f0d0a0);
+    }
 
     sceGuFinish();
     sceGuSync(0,0);
     sceDisplayWaitVblankStart();
     sceGuSwapBuffers();
+
+    /* HUD via debug screen on top? Use pspDebugScreen for text overlay */
+    pspDebugScreenInit();
+    pspDebugScreenSetXY(0,0);
+    pspDebugScreenSetTextColor(0xFFFFFFFF);
+    char buf[64];
+    sprintf(buf,"AFTERHOURS  MONEY:$%d  %s", money, P.in_car?"DRIVING":"ON FOOT");
+    pspDebugScreenPuts(buf);
+    pspDebugScreenSetXY(0,1);
+    sprintf(buf,"X=enter/exit car  Dpad=move/steer");
+    pspDebugScreenPuts(buf);
+    /* minimap */
+    int mx=420, my=20;
+    pspDebugScreenSetXY(mx/7, my/8);
+    pspDebugScreenPuts("MAP");
 }
 
 int main(int argc,char** argv){
     (void)argc;(void)argv;
     setup_cb();
     initGU();
+    pspDebugScreenInit();
     while(running){
         update();
         render();
