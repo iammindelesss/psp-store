@@ -18,6 +18,8 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 #define SCR_H 272
 
 static int running = 1;
+static int paused = 0;
+static int pause_sel = 0;
 static int money = 500;
 static int frame = 0;
 
@@ -107,6 +109,16 @@ static int buildingAt(float x,float z){
 
 static void update(void){
     readInput();
+    if(pressed & PSP_CTRL_START){ paused = !paused; pause_sel=0; }
+    if(paused){
+        if(pressed & PSP_CTRL_UP && pause_sel>0) pause_sel--;
+        if(pressed & PSP_CTRL_DOWN && pause_sel<1) pause_sel++;
+        if(pressed & PSP_CTRL_CROSS){
+            if(pause_sel==0) paused=0;
+            else { running=0; }
+        }
+        return;
+    }
     float dt=1.0f/60.0f;
     if(P.in_car){
         if(btns & PSP_CTRL_UP) C.speed += 16*dt;
@@ -225,6 +237,11 @@ static void render(void){
     int mx=420, my=20;
     pspDebugScreenSetXY(mx/7, my/8);
     pspDebugScreenPuts("MAP");
+    if(paused){
+        pspDebugScreenSetXY(28,14); pspDebugScreenPuts("PAUSED");
+        pspDebugScreenSetXY(28,16); pspDebugScreenPuts(pause_sel==0?"> Resume":"  Resume");
+        pspDebugScreenSetXY(28,17); pspDebugScreenPuts(pause_sel==1?"> Quit":"  Quit");
+    }
 }
 
 int main(int argc,char** argv){
