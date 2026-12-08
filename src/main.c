@@ -21,7 +21,10 @@ PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
 static int running = 1;
 static int paused = 0;
 static int inMenu = 1;
+static int menuSel = 0;
 static int missionProgress = 0;
+static int cpDone[3] = {0,0,0};
+static const float cpX[3]={25,-25,0}, cpZ[3]={25,-25,-30};
 /* control remapping */
 enum { A_FWD, A_BACK, A_LEFT, A_RIGHT, A_ACCEL, A_BRAKE, A_ENTER, A_PAUSE, NACT };
 static unsigned actBtn[NACT] = { PSP_CTRL_UP, PSP_CTRL_DOWN, PSP_CTRL_LEFT, PSP_CTRL_RIGHT,
@@ -125,7 +128,17 @@ static int buildingAt(float x,float z){
 
 static void update(void){
     readInput();
-    if(inMenu){ if(pressed & PSP_CTRL_CROSS) inMenu=0; return; }
+    if(inMenu){
+        if(pressed & PSP_CTRL_UP && menuSel>0) menuSel--;
+        if(pressed & PSP_CTRL_DOWN && menuSel<3) menuSel++;
+        if(pressed & PSP_CTRL_CROSS){
+            if(menuSel==0) inMenu=0;
+            else if(menuSel==1) settingsMode=1;
+            else if(menuSel==2) settingsMode=1;
+            else diagMode=1;
+        }
+        return;
+    }
     if(pressed & PSP_CTRL_SELECT){ settingsMode = !settingsMode; settingsSel=0; remapping=-1; }
     if((btns & PSP_CTRL_LTRIGGER) && (btns & PSP_CTRL_RTRIGGER) && (pressed & PSP_CTRL_START)) diagMode = !diagMode;
     if(pressed & actBtn[A_PAUSE]){ paused = !paused; pause_sel=0; }
@@ -208,10 +221,15 @@ static void update(void){
         float dx=P.x-C.x, dz=P.z-C.z;
         if(sqrtf(dx*dx+dz*dz)<4.5f && (pressed & actBtn[A_ACCEL])){ P.in_car=1; }
     }
-    /* mission checkpoint */
+    /* mission checkpoints */
     if(!P.in_car){
-        float dx=P.x-25, dz=P.z-25;
-        if(sqrtf(dx*dx+dz*dz)<4 && missionProgress<3) missionProgress++;
+        int k;
+        for(k=0;k<3;k++){
+            if(!cpDone[k]){
+                float dx=P.x-cpX[k], dz=P.z-cpZ[k];
+                if(sqrtf(dx*dx+dz*dz)<4){ cpDone[k]=1; missionProgress++; if(missionProgress>=3) money+=500; }
+            }
+        }
     }
     frame++;
 }
@@ -221,7 +239,9 @@ static void render(void){
     if(inMenu){
         sceGuClearColor(0x00002040); sceGuClear(GU_COLOR_BUFFER_BIT|GU_DEPTH_BUFFER_BIT);
         pspDebugScreenInit(); pspDebugScreenSetXY(18,10); pspDebugScreenPuts("AFTERHOURS");
-        pspDebugScreenSetXY(18,12); pspDebugScreenPuts("Press X to Start");
+        const char* opts[4]={"Play","Settings","Controls","Rendering Diagnostics"};
+        int i;
+        for(i=0;i<4;i++){ pspDebugScreenSetXY(18,10+i); char b[64]; sprintf(b,"%s %s", menuSel==i?">":" ", opts[i]); pspDebugScreenPuts(b); }
         sceGuFinish(); sceGuSync(0,0); sceDisplayWaitVblankStart(); sceGuSwapBuffers();
         return;
     }
@@ -348,7 +368,8 @@ static void render(void){
     pspDebugScreenSetXY(0,0);
     pspDebugScreenSetTextColor(0xFFFFFFFF);
     char buf[64];
-    sprintf(buf,"AFTERHOURS  MONEY:$%d  MISSION:%d/3  %s", money, missionProgress, P.in_car?"DRIVING":"ON FOOT");
+    if(missionProgress>=3) sprintf(buf,"MISSION COMPLETE! +$500  MONEY:$%d  %s", money, P.in_car?"DRIVING":"ON FOOT");
+    else sprintf(buf,"OBJ: Collect 3 checkpoints (%d/3)  MONEY:$%d  %s", missionProgress, money, P.in_car?"DRIVING":"ON FOOT");
     pspDebugScreenPuts(buf);
     pspDebugScreenSetXY(0,1);
     sprintf(buf,"X=enter/exit car  Dpad=move/steer");
