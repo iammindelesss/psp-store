@@ -31,6 +31,7 @@ typedef struct { float x,y,z, yaw, speed, steer; } Car;
 
 static Player P = {0,0,0,0,0,0};
 static Car C = {20,0,20,0,0,0};
+static float camX=0,camY=8,camZ=-8, camYaw=0;
 
 static unsigned int __attribute__((aligned(16))) list[262144];
 static void* drawbuf;
@@ -166,7 +167,14 @@ static void render(void){
     float px,py,pz,yaw;
     if(P.in_car){ px=C.x; py=1.2f; pz=C.z; yaw=C.yaw; }
     else { px=P.x; py=1.2f; pz=P.z; yaw=P.yaw; }
-    ScePspFVector3 eye = { px - sinf(yaw)*9, py+6, pz - cosf(yaw)*9 };
+    float tex = px - sinf(yaw)*9;
+    float tey = py+6;
+    float tez = pz - cosf(yaw)*9;
+    camX = lerpf(camX, tex, 0.08f);
+    camY = lerpf(camY, tey, 0.08f);
+    camZ = lerpf(camZ, tez, 0.08f);
+    camYaw = lerpf(camYaw, yaw, 0.1f);
+    ScePspFVector3 eye = { camX, camY, camZ };
     ScePspFVector3 center = { px, py, pz };
     ScePspFVector3 up = {0,1,0};
     ScePspFMatrix4 view, proj;
@@ -218,6 +226,16 @@ static void render(void){
         drawCube(P.x,2.1f,P.z,0.35f,0.35f,0.35f,0x00f0d0a0);
     }
 
+    /* minimap (2D overlay) */
+    {
+        ScePspFMatrix4 ortho, id;
+        gumOrtho(&ortho, 0, SCR_W, SCR_H, 0, -1, 1);
+        sceGumMatrixMode(GU_PROJECTION); sceGumLoadMatrix(&ortho);
+        sceGumMatrixMode(GU_VIEW); gumLoadIdentity(&id); sceGumLoadMatrix(&id);
+        sceGumMatrixMode(GU_MODEL); sceGumLoadIdentity();
+        /* map background */
+        drawCube(420, 20, 0, 30, 30, 0.01f, 0x00202030); /* not ideal but ok */
+    }
     sceGuFinish();
     sceGuSync(0,0);
     sceDisplayWaitVblankStart();
